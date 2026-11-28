@@ -23,6 +23,7 @@ from tests.helpers import make_interaction, make_model
 
 
 SECRET = "synthetic-credential-92/part\x00tail+="
+ENV_SECRET = "synthetic-env-credential-73/part+="
 DIAGNOSTIC = "private-provider-diagnostic-486"
 CATEGORIES = {
     "authentication", "permission", "rate_limit", "timeout", "connection",
@@ -31,7 +32,10 @@ CATEGORIES = {
 
 
 def diagnostic():
-    return " ".join((DIAGNOSTIC, SECRET, repr(SECRET), json.dumps(SECRET), quote(SECRET)))
+    return " ".join([DIAGNOSTIC] + [
+        form for key in (SECRET, ENV_SECRET)
+        for form in (key, repr(key), json.dumps(key), quote(key))
+    ])
 
 
 def provider_failure(error_type=ValueError):
@@ -53,8 +57,10 @@ def fail_later(error):
 
 
 def assert_no_diagnostics(text):
-    for forbidden in (DIAGNOSTIC, SECRET, repr(SECRET)[1:-1], json.dumps(SECRET)[1:-1], quote(SECRET)):
-        assert forbidden not in text
+    assert DIAGNOSTIC not in text
+    for key in (SECRET, ENV_SECRET):
+        for forbidden in (key, repr(key)[1:-1], json.dumps(key)[1:-1], quote(key)):
+            assert forbidden not in text
 
 
 def capture_safe_failure(call, capsys, caplog, error_type=router.RouterError,
@@ -86,8 +92,10 @@ def capture_safe_failure(call, capsys, caplog, error_type=router.RouterError,
 
 @pytest.fixture
 def credentials(monkeypatch):
+    # OS environments reject NUL. Keep that credential in explicit config while
+    # exercising real environment lookup with a separate synthetic credential.
     for provider in ("openai", "gemini", "anthropic"):
-        monkeypatch.setenv(f"{provider.upper()}_API_KEY", SECRET)
+        monkeypatch.setenv(f"{provider.upper()}_API_KEY", ENV_SECRET)
     return {f"{provider}_api_key": SECRET for provider in ("openai", "gemini", "anthropic")}
 
 
@@ -105,10 +113,13 @@ def test_chat_diagnostics_and_exception_graph(monkeypatch, credentials, capsys, 
 
 @pytest.mark.parametrize("operation", ["chat", "embedding", "upload"])
 def test_real_h11_malformed_authorization(monkeypatch, credentials, capsys, caplog, operation):
+    transported_keys = []
+
     def malformed_header(**kwargs):
+        transported_keys.append(kwargs["api_key"])
         # h11 formats the invalid bytes with repr, so literal key replacement fails.
         h11.Request(method=b"GET", target=b"/", headers=[
-            (b"Host", b"offline.invalid"), (b"Authorization", b"Bearer " + SECRET.encode()),
+            (b"Host", b"offline.invalid"), (b"Authorization", b"Bearer " + kwargs["api_key"].encode()),
         ])
 
     monkeypatch.setattr(utils, "resolve_model_alias", lambda _: make_model())
@@ -116,13 +127,14 @@ def test_real_h11_malformed_authorization(monkeypatch, credentials, capsys, capl
     monkeypatch.setattr(embeddings.litellm, "embedding", malformed_header)
     monkeypatch.setattr(utils.litellm, "create_file", malformed_header)
     calls = {
-        "chat": lambda: router.ask_ai("test", "hello", verbosity="debug", direct_sdk=False),
-        "embedding": lambda: router.get_embedding("openai-embedding-3-large", "hello"),
-        "upload": lambda: router.upload_file(b"safe data", "text/plain"),
+        "chat": lambda: router.ask_ai("test", "hello", verbosity="debug", direct_sdk=False, config=credentials),
+        "embedding": lambda: router.get_embedding("openai-embedding-3-large", "hello", config=credentials),
+        "upload": lambda: router.upload_file(b"safe data", "text/plain", config=credentials),
     }
     capture_safe_failure(calls[operation], capsys, caplog,
                          code="UPLOAD_ERROR" if operation == "upload" else "PROVIDER_ERROR",
                          status=None)
+    assert transported_keys == [SECRET]
 
 
 def test_litellm_openai_transport_logging(monkeypatch, credentials, capsys, caplog):
@@ -142,6 +154,7 @@ def test_litellm_openai_transport_logging(monkeypatch, credentials, capsys, capl
         "test", "hello", direct_sdk=False, config=credentials, verbosity="debug",
     ), capsys, caplog, status=None)
     assert transported, "The test must exercise the real SDK transport boundary"
+    assert all(request.headers["Authorization"] == "Bearer " + SECRET for request in transported)
 
 
 @pytest.mark.parametrize("operation", ["embedding", "upload"])

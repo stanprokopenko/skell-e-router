@@ -75,6 +75,7 @@
 
 ## Provider error credential disclosure
 
+- [x] Fixed the guarded credential fixture for Windows Python 3.11.9. OS-valid synthetic environment keys and NUL-containing config keys both remain checked for disclosure; h11 and SDK transport assertions prove the NUL key reaches Authorization. All 129 guarded cases passed against current source and benchmark's installed router using `D:/agent-builds/benchmark/python-3.11.9-2026-11-28/runtime/Scripts/python.exe`; one blind security review was clean. Unblocks benchmark's [Python unpin and runtime rebuild](../../benchmark/docs/benchmark-maintained-runtime.md#base-interpreter), which must refresh the validation-file hash before accepting the new runtime.
 - [x] Fixed v3.26.2 provider error and traceback disclosure in v3.26.3 source `63b5fd22bacef9100b09cdee355bd8839439be78`. All 781 tests pass on source and wheel, the actual Houston helper passes offline, and fresh independent Astra review is clean in round 2 of the three-round cap. [Reproduction, validation and release record](credential-error-security.md).
 - Router batch and shared-Python rollout permanently halted by Stan on 2026-09-05. The source fix is complete; no installation, phase A or activation will occur under this assignment. [Rollout preparation](credential-error-rollout.md), [SDK baselines](credential-error-sdk-baseline.json), exact recovery artifacts and [isolated-copy reconciliation](isolated-router-credential-exposure.md) are preserved as historical evidence. These are closed preparation records, not active upgrade tasks.
 
