@@ -1,5 +1,11 @@
 # Changelog
 
+## 3.54.1 - 2026-12-01
+
+- **Fixed:** declare `brotli>=1.2.0` as a dependency. With Brotli 1.0.9 installed, any Claude reply the Anthropic API sent brotli-compressed failed as `RouterError PROVIDER_ERROR` (raw cause `TypeError: process() takes no keyword arguments`), because the HTTP client in anthropic 1.5.0 passes a keyword argument that only Brotli 1.2.0 and later accept. Only non-streaming calls are affected: those with `max_tokens` at or below 21,333. Larger caps stream, and the API does not compress streamed replies.
+
+Verified with a real call on 2026-12-01: `ask_ai("claude-haiku-5-5", ..., direct_sdk=True, max_tokens=4000)` came back `Content-Encoding: br` and decoded with Brotli 1.2.1.
+
 ## 3.54.0 - 2026-11-25
 
 Video input for Gemini, and a fix for uploaded files that never reached the model.
