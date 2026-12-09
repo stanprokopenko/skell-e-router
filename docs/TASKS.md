@@ -2,10 +2,11 @@
 
 ## Muse Ember 1.1 and dropped reasoning effort, 2026-12-09
 
-- [x] Released 3.55.0 with `muse-ember-1.1` (Meta, released December 8, $0.07/$0.35/$0.002 per 1M, 1M context, 524,288 max output, effort `minimal` to `max`, default `max`). Free on Meta's API through December 15, 2026.
+- [x] Released 3.55.0 with `muse-ember-1.1` (Meta, released December 8, $0.07/$0.35/$0.002 per 1M, 1M context, 524,288 max output, effort `minimal` to `max`, default `max`). Free on Meta's API through December 15, 2026. Benchmarked at pinned low, high and max in the benchmark repo: high scores 79.11% (rank 98 of 135), ahead of Claude Haiku 5.5 and behind GPT-6 Luna and GLM 5.3 Flash ([results](../../benchmark/docs/muse-ember-1-1-benchmark-results.md)).
 - [x] Fixed in 3.55.0: `reasoning_effort` never reached Meta or Moonshot. LiteLLM stripped it, so `muse-spark-*` and `kimi-*` calls always ran at the provider default. The router now sends it in `extra_body`.
 - [ ] The stored `META_API_KEY` (User scope on Stan's PC, not in 1Password) answered for `muse-ember-1.1` on December 9 during Meta's free week. In October the same key got 402 `billing_not_configured` on Muse Spark. Expect 402 again from December 16 unless billing is set up on the Meta account. Moving the key into the `Stan Dev Secrets` vault is also open.
 - [ ] Moonshot now accepts `reasoning_effort` `medium` and `none` for `kimi-k3.1-pro` (raw calls, December 9; `none` returned no reasoning tokens). The registry still lists `low`, `high`, `max`. Check Moonshot's docs before widening it.
+- [ ] The benchmark's Kimi K3.1 Pro low and high rows all ran at max because of the dropped effort. Rerun is listed in the benchmark repo's `docs/TASKS.md`.
 - [ ] Solar Sailer and the shared default Python on Stan's PC still carry older router builds, so they keep the dropped-effort bug for Kimi and Muse Spark until they move to 3.55.0.
 
 ## Video input and dropped file parts, 2026-11-25
