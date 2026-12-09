@@ -233,6 +233,7 @@ GROQ_API_KEY
 XAI_API_KEY
 OPENROUTER_API_KEY
 MOONSHOT_API_KEY
+META_API_KEY
 ```
 
 Only the one you need is required — you don't need them all.
@@ -240,6 +241,8 @@ Only the one you need is required — you don't need them all.
 > **OpenRouter models** (`glm-5.3-flash`) use the `OPENROUTER_API_KEY`.
 
 > **Moonshot models** (`kimi-k3.1-pro`, `kimi-k3.1-pro-highspeed`, `kimi-k3`) use the `MOONSHOT_API_KEY`. They always reason; set `reasoning_effort` to `low`, `high`, or `max` (default `max`). Moonshot fixes temperature server-side, so the router drops it. `kimi-k3.1-pro` costs $2 input, $0.20 cache reads and $10 output per million tokens; the Highspeed variant is the same model 2-3x faster at $4 / $0.20 / $20. See Moonshot's [pricing](https://platform.kimi.ai/docs/pricing/chat).
+
+> **Meta models** (`muse-ember-1.1`, `muse-spark-1.2`, `muse-spark-1.2-contributor`, `muse-spark-1.1`) use the `META_API_KEY` and need billing set up on the Meta account. They always reason, so `reasoning_effort` `none` is rejected. `muse-ember-1.1` takes `minimal`, `low`, `medium`, `high`, `xhigh` or `max` (Meta's default is `max`); the Muse Spark models stop at `xhigh`. Meta rejects `stop` and any `tool_choice` other than `auto`. `muse-ember-1.1` costs $0.07 input, $0.002 cache reads and $0.35 output per million tokens. See Meta's [pricing](https://dev.meta.ai/docs/pricing-rate-limits).
 
 > **Groq-hosted models** (`gpt-oss-120b`, `gpt-oss-20b`) use the `GROQ_API_KEY`.
 

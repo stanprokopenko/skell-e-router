@@ -599,6 +599,25 @@ MODEL_CONFIG = {
 
     # META (MODEL API)
 
+    # Muse Ember 1.1: Meta's small, low-cost reasoning model for agent subtasks, released
+    # 2026-12-08. 1,048,576-token context, 524,288 max output, text/image/audio/video in,
+    # text out. Same Meta Model API route as Muse Spark (api.meta.ai, LiteLLM "openai/"
+    # prefix, META_API_KEY). Reasoning always on: minimal..max, default max, "none" 400s.
+    # stop 400s; tool_choice accepts ONLY "auto" (all verified live 2026-12-09).
+    "muse-ember-1.1": AIModel(
+        name="openai/muse-ember-1.1",
+        provider="meta",
+        supports_thinking=True,
+        supported_params={"temperature", "top_p", "max_tokens", "max_completion_tokens", "reasoning_effort", "stream", "tools", "tool_choice"},
+        accepted_reasoning_efforts={"minimal", "low", "medium", "high", "xhigh", "max"},
+        accepted_tool_choices={"auto"},
+        api_base="https://api.meta.ai/v1",
+        # Official pricing (per 1M tokens), no long-context tier, reasoning billed as
+        # output: https://dev.meta.ai/docs/pricing-rate-limits
+        # Free on Model API through 2026-12-15 23:59 PT; these rates apply after.
+        pricing={"input": 0.07, "cached_input": 0.002, "output": 0.35},
+    ),
+
     # Muse Spark 1.2: updated Muse Spark checkpoint, released 2026-08-05. Same family
     # specs as 1.1 (1,048,576-token context, 131,072 max output, multimodal in / text out,
     # reasoning always on) served via Meta Model API (api.meta.ai, OpenAI-compatible) —

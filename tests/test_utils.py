@@ -2069,3 +2069,35 @@ class TestXhighViaExtraBody:
         result = _handle_model_specific_params(MODEL_CONFIG[alias], {"reasoning_effort": "xhigh"})
         assert result["reasoning_effort"] == "xhigh"
         assert "reasoning_effort" not in (result.get("extra_body") or {})
+
+
+# ---------------------------------------------------------------------------
+# Meta and Moonshot: reasoning_effort travels in extra_body. LiteLLM does not know
+# these models behind its generic openai/ provider and strips the top-level param.
+# ---------------------------------------------------------------------------
+
+class TestCustomApiBaseEffortViaExtraBody:
+
+    @pytest.mark.parametrize("alias,effort", [
+        ("muse-ember-1.1", "minimal"), ("muse-ember-1.1", "low"), ("muse-ember-1.1", "high"), ("muse-ember-1.1", "max"),
+        ("muse-spark-1.2", "low"), ("muse-spark-1.2", "xhigh"),
+        ("kimi-k3.1-pro", "low"), ("kimi-k3.1-pro", "high"), ("kimi-k3.1-pro", "max"),
+        ("kimi-k3", "high"),
+    ])
+    def test_effort_moves_to_extra_body(self, alias, effort):
+        result = _handle_model_specific_params(MODEL_CONFIG[alias], {"reasoning_effort": effort, "max_tokens": 500})
+        assert "reasoning_effort" not in result
+        assert result["extra_body"]["reasoning_effort"] == effort
+
+    def test_keeps_caller_extra_body(self):
+        result = _handle_model_specific_params(MODEL_CONFIG["muse-ember-1.1"], {"reasoning_effort": "low", "extra_body": {"metadata": {"k": "v"}}})
+        assert result["extra_body"] == {"metadata": {"k": "v"}, "reasoning_effort": "low"}
+
+    def test_no_effort_adds_no_extra_body(self):
+        result = _handle_model_specific_params(MODEL_CONFIG["muse-ember-1.1"], {"max_tokens": 500})
+        assert "reasoning_effort" not in (result.get("extra_body") or {})
+
+    def test_rejected_effort_still_raises(self):
+        with pytest.raises(RouterError) as exc:
+            _handle_model_specific_params(MODEL_CONFIG["muse-ember-1.1"], {"reasoning_effort": "none"})
+        assert exc.value.code == "INVALID_PARAM"

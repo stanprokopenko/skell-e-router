@@ -13,6 +13,8 @@ ANTHROPIC_API_KEY
 GROQ_API_KEY
 XAI_API_KEY
 OPENROUTER_API_KEY
+MOONSHOT_API_KEY
+META_API_KEY
 ```
 
 Only the key for the provider you're actually calling is required — you don't need them all set.
@@ -52,6 +54,8 @@ When `config` is provided, those keys are used directly instead of reading from 
 | `groq_api_key` | `GROQ_API_KEY` |
 | `xai_api_key` | `XAI_API_KEY` |
 | `openrouter_api_key` | `OPENROUTER_API_KEY` |
+| `moonshot_api_key` | `MOONSHOT_API_KEY` |
+| `meta_api_key` | `META_API_KEY` |
 
 Provider failure messages use fixed, safe descriptions. This protects credentials supplied through `config` or environment variables, including escaped values in rejected headers. Provider exceptions and their original cause/context chains do not accompany the public error. See [provider error diagnostics](#provider-error-diagnostics) for the contract and limits.
 

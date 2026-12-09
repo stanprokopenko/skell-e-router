@@ -1,5 +1,14 @@
 # Changelog
 
+## 3.55.0 - 2026-12-09
+
+Muse Ember 1.1, and a fix for reasoning effort that never reached Meta or Moonshot.
+
+- **New:** `muse-ember-1.1`, Meta's small low-cost reasoning model, released December 8, 2026. It uses the same Meta Model API route and `META_API_KEY` as the Muse Spark models. 1,048,576-token context, 524,288 max output. `reasoning_effort` takes `minimal`, `low`, `medium`, `high`, `xhigh` or `max`; Meta's default is `max` and `none` is rejected. Meta rejects `stop` and any `tool_choice` other than `auto`. Price per 1M tokens is $0.07 input, $0.002 cache reads and $0.35 output, with no long-context tier ([Meta pricing](https://dev.meta.ai/docs/pricing-rate-limits)). Meta serves it free through December 15, 2026, 11:59pm Pacific; `AIResponse.cost` reports the list price during that week.
+- **Fixed:** `reasoning_effort` on Meta models (`muse-spark-*`) and Moonshot models (`kimi-k3`, `kimi-k3.1-pro`, `kimi-k3.1-pro-highspeed`) was dropped from the request with no error, so every call ran at the provider's default effort (`max` on Kimi). LiteLLM has no entry for these models behind its generic `openai/` provider and strips the parameter. The router now sends it in the request body through `extra_body`. Callers that pass a lower effort to Kimi will see fewer reasoning tokens and lower cost than before.
+
+Verified on 2026-12-09. A local capture server showed the request body without `reasoning_effort` before the fix and with it after, on LiteLLM 1.81.8 and 1.100.1. Real calls through the router on one prompt: `muse-ember-1.1` used 419 reasoning tokens at `minimal` and 1,961 at `max`; `kimi-k3.1-pro` used 157 at `low`, 267 at `high` and 751 at `max`. Meta's API returned 400 for `reasoning_effort: none`, `stop` and `tool_choice` `none`, `required` and named functions.
+
 ## 3.54.1 - 2026-12-01
 
 - **Fixed:** declare `brotli>=1.2.0` as a dependency. With Brotli 1.0.9 installed, any Claude reply the Anthropic API sent brotli-compressed failed as `RouterError PROVIDER_ERROR` (raw cause `TypeError: process() takes no keyword arguments`), because the HTTP client in anthropic 1.5.0 passes a keyword argument that only Brotli 1.2.0 and later accept. Only non-streaming calls are affected: those with `max_tokens` at or below 21,333. Larger caps stream, and the API does not compress streamed replies.

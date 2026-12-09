@@ -904,6 +904,13 @@ def _handle_model_specific_params(ai_model: AIModel, kwargs: dict):
             and kwargs.get("reasoning_effort") == "xhigh"):
         kwargs["extra_body"] = {**(kwargs.get("extra_body") or {}), "reasoning_effort": kwargs.pop("reasoning_effort")}
 
+    # Meta and Moonshot ride LiteLLM's generic "openai/" provider with a custom api_base.
+    # LiteLLM has no entry for their models, so drop_params strips reasoning_effort from
+    # the request without an error (seen on LiteLLM 1.81.8 and 1.100.1) and the provider
+    # falls back to its default effort. extra_body reaches the wire untouched.
+    if (ai_model.is_meta or ai_model.is_moonshot) and "reasoning_effort" in kwargs:
+        kwargs["extra_body"] = {**(kwargs.get("extra_body") or {}), "reasoning_effort": kwargs.pop("reasoning_effort")}
+
     # Gemini (LiteLLM path): sanitize tool parameter schemas. The Gemini API
     # rejects $defs/$ref/additionalProperties and requires `items` on arrays;
     # the direct SDK path sanitizes in _build_generate_config, this covers

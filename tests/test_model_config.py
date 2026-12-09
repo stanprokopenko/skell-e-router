@@ -104,7 +104,7 @@ class TestModelConfig:
         "nano-banana-3", "gemini-3-pro-image",
         "claude-fable-5-2", "claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5", "claude-fable-5-1", "claude-opus-5", "claude-fable-5", "claude-opus-4-8", "claude-sonnet-5",
         "claude-opus-4-7", "claude-opus-4-6", "claude-sonnet-4-6", "claude-opus-4-5", "claude-haiku-4-5",
-        "muse-spark-1.2", "muse-spark-1.2-contributor", "muse-spark-1.1",
+        "muse-ember-1.1", "muse-spark-1.2", "muse-spark-1.2-contributor", "muse-spark-1.1",
         "kimi-k3.1-pro", "kimi-k3.1-pro-highspeed", "kimi-k3",
         "glm-5.3-flash",
         "grok-4.6", "grok-4.5", "grok-4.20", "grok-4.20-non-reasoning",
@@ -360,6 +360,24 @@ class TestModelConfig:
         assert model.use_direct_sdk is True
         assert "reasoning_effort" in model.supported_params
         assert model.accepted_reasoning_efforts == {"minimal", "low", "medium", "high"}
+
+    def test_muse_ember_1_1_config(self):
+        """Muse Ember 1.1 uses the same Meta Model API route as Muse Spark. It adds the
+        "max" effort level (Meta's default); "none" is rejected, stop is rejected and
+        tool_choice takes only "auto"."""
+        model = MODEL_CONFIG["muse-ember-1.1"]
+        assert model.provider == "meta"
+        assert model.is_meta is True
+        assert model.is_openai is False
+        assert model.name == "openai/muse-ember-1.1"
+        assert model.api_base == "https://api.meta.ai/v1"
+        assert model.supports_thinking is True
+        assert model.accepted_reasoning_efforts == {"minimal", "low", "medium", "high", "xhigh", "max"}
+        assert model.accepted_tool_choices == {"auto"}
+        assert "stop" not in model.supported_params
+        assert "temperature" in model.supported_params
+        assert "tools" in model.supported_params
+        assert model.pricing == {"input": 0.07, "cached_input": 0.002, "output": 0.35}
 
     @pytest.mark.parametrize("alias,expected_pricing", [
         ("muse-spark-1.2", {"input": 1.25, "cached_input": 0.15, "output": 4.25}),
