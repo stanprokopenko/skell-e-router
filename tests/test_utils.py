@@ -1356,6 +1356,7 @@ class TestComputeResponseCost:
 
     @pytest.mark.parametrize("alias,input_rate,cached_rate,output_rate", [
         ("gpt-6.1-sol", 2.0, 0.10, 10.0), ("gpt-6.1-terra", 1.0, 0.05, 5.0),
+        ("gpt-6.3-astra", 8.0, 0.40, 40.0), ("gpt-6.2-astra", 8.0, 0.40, 40.0),
     ])
     @pytest.mark.parametrize("prompt_tokens,input_multiplier,output_multiplier", [
         (272_000, 1.0, 1.0), (272_001, 2.0, 1.5),
@@ -1412,7 +1413,7 @@ class TestComputeResponseCost:
 
 class TestAskAi:
 
-    @pytest.mark.parametrize("alias", ["gpt-6.1-terra", "gpt-6.1-sol", "gpt-6-astra", "gpt-6-sol", "gpt-6-luna"])
+    @pytest.mark.parametrize("alias", ["gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.1-terra", "gpt-6.1-sol", "gpt-6-astra", "gpt-6-sol", "gpt-6-luna"])
     @patch("skell_e_router.utils.litellm")
     @patch("skell_e_router.openai_responses.complete_openai_responses")
     def test_gpt_6_uses_responses_api_bridge(self, mock_responses, mock_litellm, alias):
@@ -2064,7 +2065,7 @@ class TestXhighViaExtraBody:
         assert result["reasoning_effort"] == "high"
         assert "reasoning_effort" not in (result.get("extra_body") or {})
 
-    @pytest.mark.parametrize("alias", ["gpt-6.1-sol", "gpt-6.1-terra"])
+    @pytest.mark.parametrize("alias", ["gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.1-sol", "gpt-6.1-terra"])
     def test_responses_bridge_xhigh_stays_top_level(self, alias):
         result = _handle_model_specific_params(MODEL_CONFIG[alias], {"reasoning_effort": "xhigh"})
         assert result["reasoning_effort"] == "xhigh"

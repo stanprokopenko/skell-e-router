@@ -76,7 +76,7 @@ def test_luna_limit_reaches_chat_http(captured_requests, limit_name, stream):
 
 
 @pytest.mark.parametrize("limit_name", ["max_tokens", "max_completion_tokens"])
-@pytest.mark.parametrize("alias", ["gpt-6-astra", "gpt-6.1-sol", "gpt-6.1-terra"])
+@pytest.mark.parametrize("alias", ["gpt-6.3-astra", "gpt-6.2-astra", "gpt-6-astra", "gpt-6.1-sol", "gpt-6.1-terra"])
 def test_reasoning_limit_reaches_responses_http(captured_requests, limit_name, alias):
     assert ask_ai(alias, "hi", config={"openai_api_key": "sk-dummy-no-network"}, **{limit_name: 128}) == "OK"
     assert len(captured_requests) == 1
@@ -89,7 +89,7 @@ def test_reasoning_limit_reaches_responses_http(captured_requests, limit_name, a
 
 
 @pytest.mark.parametrize("effort", ["low", "high"])
-@pytest.mark.parametrize("alias", ["gpt-6.1-sol", "gpt-6.1-terra"])
+@pytest.mark.parametrize("alias", ["gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.1-sol", "gpt-6.1-terra"])
 def test_gpt_6_1_tools_and_effort_reach_responses_http(captured_requests, effort, alias):
     tools = [{"type": "function", "function": {
         "name": "lookup", "description": "Look up a value",

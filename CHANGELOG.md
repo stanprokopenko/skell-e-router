@@ -1,5 +1,15 @@
 # Changelog
 
+## 3.56.0 - 2026-12-11
+
+GPT-6.3 Astra and GPT-6.2 Astra.
+
+- **New:** `gpt-6.3-astra`, OpenAI's flagship reasoning model, released December 11, 2026. It routes through the Responses API bridge like the earlier Astra. 1,050,000-token context (922,000 max input), 128,000 max output. `reasoning_effort` takes `low`, `medium`, `high`, `xhigh` or `max`; `none` is rejected. Price per 1M tokens is $8 input, $0.40 cache reads and $40 output. Above 272,000 input tokens the whole request bills at 2x input and cache reads and 1.5x output ([OpenAI pricing](https://developers.openai.com/api/docs/pricing)). Cache writes ($10 per 1M) are not in `AIResponse.cost`.
+- **New:** `gpt-6.2-astra`, released November 17, 2026 and not registered until now. Same route, limits, efforts and prices as `gpt-6.3-astra`.
+- **Not included:** OpenAI's beta persistent reasoning for GPT-6.3 Astra (`reasoning.experimental.persistent`).
+
+Verified with real calls on 2026-12-11. Both models answered one short prompt at `low`, `medium`, `high`, `xhigh` and `max`; reasoning tokens rose from 0 at `low` to 33 at `max` on 6.3 and 45 on 6.2. Both returned a function call through the Responses bridge and streamed a reply. The reported cost matched $8 and $40 per 1M on the returned token counts.
+
 ## 3.55.0 - 2026-12-09
 
 Muse Ember 1.1, and a fix for reasoning effort that never reached Meta or Moonshot.

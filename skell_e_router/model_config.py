@@ -79,6 +79,40 @@ MODEL_CONFIG = {
 
     # OPENAI
 
+    # GPT-6.3 Astra launched December 11, 2026, replacing GPT-6.2 Astra as the flagship reasoning model.
+    # 1,050,000 context (922,000 max input), 128,000 max output; efforts low/medium/high/xhigh/max.
+    # Above 272K input tokens OpenAI bills 2x input/cache and 1.5x output.
+    # No Pro mode or Ultrafast tier. Tools go through Responses, like every Astra before it.
+    # https://developers.openai.com/api/docs/models/gpt-6.3-astra
+    "gpt-6.3-astra": AIModel(
+        name="openai/gpt-6.3-astra",
+        provider="openai",
+        supports_thinking=True,
+        supported_params={"reasoning_effort", "stream", "tools", "tool_choice", "max_tokens", "max_completion_tokens"},
+        accepted_reasoning_efforts={"low", "medium", "high", "xhigh", "max"},
+        pricing={"input": 8.00, "cached_input": 0.40, "output": 40.00,
+                 "long_context_threshold": 272_000, "long_context_input_multiplier": 2.0,
+                 "long_context_output_multiplier": 1.5},
+        use_responses_api=True,
+        authoritative_pricing=True,
+        max_output_tokens=128_000,
+    ),
+    # GPT-6.2 Astra launched November 17, 2026. Same limits, efforts and prices as GPT-6.3 Astra;
+    # effort none is rejected and tool calling requires Responses.
+    # https://developers.openai.com/api/docs/models/gpt-6.2-astra
+    "gpt-6.2-astra": AIModel(
+        name="openai/gpt-6.2-astra",
+        provider="openai",
+        supports_thinking=True,
+        supported_params={"reasoning_effort", "stream", "tools", "tool_choice", "max_tokens", "max_completion_tokens"},
+        accepted_reasoning_efforts={"low", "medium", "high", "xhigh", "max"},
+        pricing={"input": 8.00, "cached_input": 0.40, "output": 40.00,
+                 "long_context_threshold": 272_000, "long_context_input_multiplier": 2.0,
+                 "long_context_output_multiplier": 1.5},
+        use_responses_api=True,
+        authoritative_pricing=True,
+        max_output_tokens=128_000,
+    ),
     # GPT-6.1 Terra launched October 26, 2026: mid-tier sibling of GPT-6.1 Sol at half the price.
     # 1,050,000 context, 128,000 max output; tools require Responses; default effort medium.
     # Efforts none/low/medium/high/xhigh/max; sampling params are rejected.

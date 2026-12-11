@@ -326,6 +326,8 @@ response = ask_ai("claude-sonnet-4-6", "Solve this math problem", budget_tokens=
 response = ask_ai("claude-sonnet-4-6", "Complex task", thinking={"type": "enabled", "budget_tokens": 2048})
 ```
 
+`gpt-6.3-astra` is OpenAI's flagship reasoning model, released December 11, 2026. `gpt-6.2-astra` is the version it replaced, released November 17, 2026. Both use the Responses API bridge and accept `low`, `medium`, `high`, `xhigh`, and `max`; `none` is rejected. Both have a 1,050,000 token context and a 128,000 token output limit. Input costs $8 per million tokens, output $40, and cache reads $0.40. The cost estimate applies 2x input and cache-read rates and 1.5x output rates above 272,000 input tokens. It excludes separately billed cache writes, which cost $10 per million tokens at standard context. See OpenAI's [GPT-6.3 Astra reference](https://developers.openai.com/api/docs/models/gpt-6.3-astra), [GPT-6.2 Astra reference](https://developers.openai.com/api/docs/models/gpt-6.2-astra) and [pricing](https://developers.openai.com/api/docs/pricing).
+
 `gpt-6-astra` automatically uses LiteLLM's Responses API bridge. OpenAI requires the Responses API when Astra combines reasoning with function tools; callers keep using the same `ask_ai` messages, tools, and rich-response interface. The router also uses its official $10/$50 token rates instead of LiteLLM's stale launch-day cost entry.
 
 `gpt-6-sol` and `gpt-6-luna` use the same Responses API bridge, because OpenAI allows function calling on Chat Completions only at `reasoning_effort="none"`. Both accept `none`, `low`, `medium`, `high`, `xhigh`, and `max`; OpenAI defaults to `medium`. Router pricing is authoritative: Sol costs $2 input and $10 output per million tokens, Luna $0.10 and $0.50.

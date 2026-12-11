@@ -1,5 +1,11 @@
 # Active Tasks & Deferred Follow-ups
 
+## GPT-6.3 Astra and GPT-6.2 Astra, 2026-12-11
+
+- [x] Released 3.56.0 with `gpt-6.3-astra` (OpenAI, released December 11) and `gpt-6.2-astra` (released November 17, never registered before). Both: $8/$40/$0.40 per 1M, 2x input and 1.5x output above 272K input tokens, 1,050,000 context, 128,000 max output, effort `low` to `max`. Real calls passed at every effort, with tools and with streaming.
+- [ ] OpenAI's beta persistent reasoning for GPT-6.3 Astra (`reasoning.experimental.persistent.deadline`, plus the hosted `clock` tool, Responses only) is not wired. Add it only when a caller needs it.
+- [ ] On the shared default Python on Stan's PC (LiteLLM 1.100.1), 18 tests fail on main before and after 3.56.0: the same set on an untouched checkout of `2094591` (1,484 passed) and on the 3.56.0 tree (1,508 passed). They cover `gpt-5.6` chat and tools-plus-effort paths, `test_responses_storage.py` summary and stream routes, and `test_luna_limit_reaches_chat_http` with `stream=True`. The Luna pair fails because LiteLLM's streaming path asks tiktoken for an encoding file that is not cached and the test blocks the download; the other 16 have no diagnosis yet. No GPT-6 Astra test is among them.
+
 ## Muse Ember 1.1 and dropped reasoning effort, 2026-12-09
 
 - [x] Released 3.55.0 with `muse-ember-1.1` (Meta, released December 8, $0.07/$0.35/$0.002 per 1M, 1M context, 524,288 max output, effort `minimal` to `max`, default `max`). Free on Meta's API through December 15, 2026. Benchmarked at pinned low, high and max in the benchmark repo: high scores 79.11% (rank 98 of 135), ahead of Claude Haiku 5.5 and behind GPT-6 Luna and GLM 5.3 Flash ([results](../../benchmark/docs/muse-ember-1-1-benchmark-results.md)).
