@@ -1,5 +1,14 @@
 # Changelog
 
+## 3.57.0 - 2026-12-12
+
+A time limit and a retry limit for embeddings.
+
+- **New:** `get_embedding(..., timeout=None, max_attempts=None)`, both keyword-only. `timeout` is seconds per HTTP attempt and must be a finite positive number. `max_attempts` is the total number of tries for retryable errors, counting the first, and must be an integer of at least 1; `1` turns retries off. Invalid values raise `INVALID_PARAM` before any request. With both left at `None` a call behaves as before: LiteLLM's own timeout and 3 tries with Retry-After waits of up to 120 seconds each, so one hung request could hold the caller for many minutes.
+- **Fixed:** on native Gemini embedding calls (media and the default text path) LiteLLM never hands a timeout to its HTTP client and waits 300 seconds per try. When `timeout` is set, the router now gives LiteLLM an HTTP client that carries it. OpenAI models and Gemini `literal_text` calls take `timeout` directly.
+
+Verified without network calls on LiteLLM 1.100.1: tests intercept the outgoing HTTP request and check its timeout on OpenAI, native Gemini and Gemini literal text. Verified with live calls on LiteLLM 1.106.6: a 1 ms timeout fails as a timeout in under 2 seconds on native Gemini (image) and Gemini literal text, and a 15 second timeout succeeds on both. The tests' HTTP interception does not catch the native Gemini route on 1.106.6, so two tests in `tests/test_embedding_literal_text.py` fail there, one of them older than this change.
+
 ## 3.56.0 - 2026-12-11
 
 GPT-6.3 Astra and GPT-6.2 Astra.

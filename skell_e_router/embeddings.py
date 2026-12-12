@@ -1,5 +1,6 @@
 """Embedding-model support for skell-e-router. Pure LiteLLM under the hood."""
 
+import math
 import os
 import time
 import mimetypes
@@ -300,6 +301,8 @@ def get_embedding(
     config: dict | None = None,
     rich_response: Literal[False] = False,
     verbosity: str = "none",
+    timeout: float | None = None,
+    max_attempts: int | None = None,
 ) -> list[float]: ...
 
 
@@ -313,6 +316,8 @@ def get_embedding(
     config: dict | None = None,
     rich_response: Literal[False] = False,
     verbosity: str = "none",
+    timeout: float | None = None,
+    max_attempts: int | None = None,
 ) -> list[list[float]]: ...
 
 
@@ -326,6 +331,8 @@ def get_embedding(
     config: dict | None = None,
     rich_response: Literal[True],
     verbosity: str = "none",
+    timeout: float | None = None,
+    max_attempts: int | None = None,
 ) -> EmbeddingResponse: ...
 
 
@@ -338,6 +345,8 @@ def get_embedding(
     config: dict | None = None,
     rich_response: bool = False,
     verbosity: str = "none",
+    timeout: float | None = None,
+    max_attempts: int | None = None,
 ):
     """Compute embeddings via LiteLLM.
 
@@ -371,6 +380,14 @@ def get_embedding(
         rich_response: If True, return the full ``EmbeddingResponse`` (model,
             dimensions, token usage, cost, timing, raw response).
         verbosity: ``"none" | "response" | "info" | "debug"``.
+        timeout: Seconds LiteLLM waits for each HTTP attempt, a positive
+            finite number. ``None`` keeps LiteLLM's default: 600 seconds,
+            or 300 on the native Gemini route.
+            Retries can make the whole call take longer than this.
+        max_attempts: Total tries, including the first, for retryable errors
+            (429 without quota exhaustion, 5xx, timeouts, connection errors).
+            ``None`` keeps the default of 3. ``1`` means no retry. Waits
+            between tries follow Retry-After, up to 120 seconds each.
 
     Returns:
         - ``rich_response=True`` → ``EmbeddingResponse``.
@@ -392,6 +409,11 @@ def get_embedding(
 
     if not isinstance(literal_text, bool):
         raise RouterError(code="INVALID_PARAM", message="literal_text must be a bool")
+    if timeout is not None and (type(timeout) not in (int, float)
+                                or not math.isfinite(timeout) or timeout <= 0):
+        raise RouterError(code="INVALID_PARAM", message="timeout must be a finite positive number or None")
+    if max_attempts is not None and (type(max_attempts) is not int or max_attempts < 1):
+        raise RouterError(code="INVALID_PARAM", message="max_attempts must be a positive integer or None")
     normalized, was_str = _normalize_input(input, embedding_model, literal_text=literal_text)
     _validate_dimensions(dimensions, embedding_model)
 
@@ -421,6 +443,23 @@ def get_embedding(
         extra_kwargs["allowed_openai_params"] = ["dimensions"]
     if dimensions is not None:
         extra_kwargs["dimensions"] = dimensions
+    gemini_client = None
+    if timeout is not None:
+        extra_kwargs["timeout"] = timeout
+        if embedding_model.provider == "gemini" and not literal_text:
+            # LiteLLM's native Gemini embedding route does not pass `timeout`
+            # on to its HTTP client and waits 300 seconds per try. Hand it a
+            # client that carries our timeout instead.
+            import httpx
+            from litellm.llms.custom_httpx.http_handler import HTTPHandler
+            gemini_client = HTTPHandler(timeout=httpx.Timeout(timeout))
+            extra_kwargs["client"] = gemini_client
+
+    perform = _perform_embedding
+    if max_attempts is not None:
+        # Same retry predicate, wait and reraise as the decorator; only the
+        # attempt count changes, and only for this call.
+        perform = _perform_embedding.retry_with(stop=stop_after_attempt(max_attempts))
 
     if verbosity != "none":
         n = len(normalized)
@@ -431,7 +470,7 @@ def get_embedding(
 
     try:
         start_time = time.perf_counter()
-        response, request_duration_s = _perform_embedding(
+        response, request_duration_s = perform(
             model_name=transport_model,
             input=normalized,
             api_key=api_key,
@@ -443,6 +482,9 @@ def get_embedding(
             "provider": embedding_model.provider, "model": embedding_model.name})
     else:
         error = None
+    finally:
+        if gemini_client is not None:
+            gemini_client.close()
     if error is not None:
         if verbosity != "none":
             print(f"ERROR calling {embedding_model.name}: {error.message}")

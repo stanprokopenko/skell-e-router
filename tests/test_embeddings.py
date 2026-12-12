@@ -545,6 +545,104 @@ class TestGetEmbedding:
         assert sent[1].startswith("data:image/png;base64,")
 
 
+class TestGetEmbeddingTimeoutAndAttempts:
+
+    @staticmethod
+    def _retryable_error():
+        # A 503 with Retry-After 0 is retryable and makes tenacity wait 0 seconds.
+        err = Exception("server down")
+        err.status_code = 503
+        err.headers = {"retry-after": "0"}
+        return err
+
+    def test_timeout_forwarded_to_litellm(self, monkeypatch):
+        monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+        from skell_e_router.embeddings import get_embedding
+        from tests.helpers import make_litellm_embedding_response
+        with patch("skell_e_router.embeddings.litellm.embedding") as mock_emb:
+            mock_emb.return_value = make_litellm_embedding_response()
+            get_embedding("openai-embedding-3-large", "hello", timeout=7.5)
+        assert mock_emb.call_args.kwargs["timeout"] == 7.5
+
+    def test_timeout_absent_when_none(self, monkeypatch):
+        monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+        from skell_e_router.embeddings import get_embedding
+        from tests.helpers import make_litellm_embedding_response
+        with patch("skell_e_router.embeddings.litellm.embedding") as mock_emb:
+            mock_emb.return_value = make_litellm_embedding_response()
+            get_embedding("openai-embedding-3-large", "hello", timeout=None)
+        assert "timeout" not in mock_emb.call_args.kwargs
+
+    def test_max_attempts_one_makes_one_call(self, monkeypatch):
+        monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+        from skell_e_router.embeddings import get_embedding
+        from skell_e_router.utils import RouterError
+        with patch("skell_e_router.embeddings.litellm.embedding") as mock_emb:
+            mock_emb.side_effect = self._retryable_error()
+            with pytest.raises(RouterError) as exc:
+                get_embedding("openai-embedding-3-large", "hello", max_attempts=1)
+        assert mock_emb.call_count == 1
+        assert exc.value.code == "PROVIDER_ERROR"
+
+    def test_max_attempts_two_makes_two_calls(self, monkeypatch):
+        monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+        from skell_e_router.embeddings import get_embedding
+        from skell_e_router.utils import RouterError
+        with patch("skell_e_router.embeddings.litellm.embedding") as mock_emb:
+            mock_emb.side_effect = self._retryable_error()
+            with pytest.raises(RouterError):
+                get_embedding("openai-embedding-3-large", "hello", max_attempts=2)
+        assert mock_emb.call_count == 2
+
+    @pytest.mark.parametrize("kwargs", [{}, {"max_attempts": None}])
+    def test_default_still_retries_three_times(self, monkeypatch, kwargs):
+        monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+        from skell_e_router.embeddings import get_embedding
+        from skell_e_router.utils import RouterError
+        with patch("skell_e_router.embeddings.litellm.embedding") as mock_emb:
+            mock_emb.side_effect = self._retryable_error()
+            with pytest.raises(RouterError) as exc:
+                get_embedding("openai-embedding-3-large", "hello", **kwargs)
+        assert mock_emb.call_count == 3
+        assert exc.value.code == "PROVIDER_ERROR"
+
+    def test_max_attempts_does_not_retry_non_retryable(self, monkeypatch):
+        monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+        from skell_e_router.embeddings import get_embedding
+        from skell_e_router.utils import RouterError
+        err = Exception("quota exceeded")
+        err.status_code = 429
+        err.code = "insufficient_quota"
+        err.headers = {}
+        with patch("skell_e_router.embeddings.litellm.embedding") as mock_emb:
+            mock_emb.side_effect = err
+            with pytest.raises(RouterError):
+                get_embedding("openai-embedding-3-large", "hello", max_attempts=5)
+        assert mock_emb.call_count == 1
+
+    @pytest.mark.parametrize("timeout", [0, -1, float("nan"), float("inf"), "5", True])
+    def test_invalid_timeout_raises(self, monkeypatch, timeout):
+        monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+        from skell_e_router.embeddings import get_embedding
+        from skell_e_router.utils import RouterError
+        with patch("skell_e_router.embeddings.litellm.embedding") as mock_emb:
+            with pytest.raises(RouterError) as exc:
+                get_embedding("openai-embedding-3-large", "hello", timeout=timeout)
+        assert exc.value.code == "INVALID_PARAM"
+        mock_emb.assert_not_called()
+
+    @pytest.mark.parametrize("max_attempts", [0, -1, 1.0, 2.5, "3", True, False])
+    def test_invalid_max_attempts_raises(self, monkeypatch, max_attempts):
+        monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+        from skell_e_router.embeddings import get_embedding
+        from skell_e_router.utils import RouterError
+        with patch("skell_e_router.embeddings.litellm.embedding") as mock_emb:
+            with pytest.raises(RouterError) as exc:
+                get_embedding("openai-embedding-3-large", "hello", max_attempts=max_attempts)
+        assert exc.value.code == "INVALID_PARAM"
+        mock_emb.assert_not_called()
+
+
 class TestPackageExports:
 
     def test_get_embedding_importable_from_top_level(self):

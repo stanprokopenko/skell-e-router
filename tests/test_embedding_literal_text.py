@@ -200,6 +200,24 @@ def test_missing_gemini_key_never_uses_openai_key(gemini_config, monkeypatch, wi
     assert wire["requests"] == []
 
 
+@pytest.mark.parametrize("model,literal_text", [
+    ("gemini-embedding-2", True),   # OpenAI-compatible Gemini endpoint
+    ("gemini-embedding-2", False),  # native Gemini adapter
+    ("openai-embedding-3-small", True),
+    ("openai-embedding-3-small", False),
+])
+def test_timeout_reaches_the_http_request(model, literal_text, wire):
+    assert get_embedding(model, "text", literal_text=literal_text, config=CONFIG, timeout=4.5)
+    assert len(wire["requests"]) == 1
+    request, _ = wire["requests"][0]
+    if model.startswith("gemini") and literal_text:
+        assert request.url.path == "/v1beta/openai/embeddings"
+    elif model.startswith("gemini"):
+        assert request.url.path.startswith("/v1beta/models/gemini-embedding-2:")
+    timeout = request.extensions["timeout"]
+    assert timeout["read"] == 4.5
+
+
 def test_explicit_local_image_still_uses_native_inline_data(tmp_path, wire):
     local_image = tmp_path / "actual.png"
     local_image.write_bytes(PNG)
