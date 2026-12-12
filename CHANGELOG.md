@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.57.1 - 2026-12-12
+
+Setting `max_attempts` now caps HTTP attempts on OpenAI and Gemini literal text embeddings. The SDK previously retried each attempt twice after a 503, so a limit of one could send three requests. Leaving the option unset preserves the existing retry behavior.
+
 ## 3.57.0 - 2026-12-12
 
 A time limit and a retry limit for embeddings.

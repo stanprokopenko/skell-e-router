@@ -177,7 +177,9 @@ print(resp.embeddings)  # always list[list[float]]
 v = get_embedding("gemini-embedding-2", "red shoe", literal_text=True, timeout=10, max_attempts=1)
 ```
 
-`timeout` is the number of seconds each HTTP attempt may take, a finite positive number. `None`, the default, leaves LiteLLM's own limit in place: 600 seconds on OpenAI and Gemini literal text, 300 seconds on native Gemini. `max_attempts` is the total number of tries for retryable errors, counting the first one. `None` keeps the default of 3, and `1` turns retries off. Between tries the router waits as long as the provider's Retry-After asks, up to 120 seconds, so the whole call can take longer than `timeout`. Other values raise `INVALID_PARAM` before any request is sent. Both options work on every transport: OpenAI, native Gemini and Gemini literal text.
+`timeout` sets the HTTP timeout in seconds for each attempt. Use a finite positive number. The default, `None`, keeps LiteLLM's limit of 600 seconds for OpenAI and Gemini literal text or 300 seconds for native Gemini.
+
+Set `max_attempts` to a positive integer to cap HTTP attempts for retryable failures, including the first request. Use `1` to turn retries off. The default, `None`, allows three router attempts plus any retries the SDK makes within each attempt. Between attempts the router honors the provider's Retry-After up to 120 seconds, so the whole call can take longer than `timeout`. Invalid values for either option raise `INVALID_PARAM` before any request.
 
 ### Errors
 

@@ -40,6 +40,9 @@ def wire(monkeypatch):
     def send(client, request, **kwargs):
         body = json.loads(request.content)
         state["requests"].append((request, body))
+        if state.get("unavailable"):
+            return httpx.Response(503, request=request, headers={"retry-after": "0"},
+                                  json={"error": {"message": "unavailable"}})
         if request.url.path in {"/v1/embeddings", "/v1beta/openai/embeddings"}:
             assert request.url.host in {"api.openai.com", "generativelanguage.googleapis.com"}
             assert isinstance(body["input"], list)
@@ -216,6 +219,20 @@ def test_timeout_reaches_the_http_request(model, literal_text, wire):
         assert request.url.path.startswith("/v1beta/models/gemini-embedding-2:")
     timeout = request.extensions["timeout"]
     assert timeout["read"] == 4.5
+
+
+@pytest.mark.parametrize("model,literal_text", [
+    ("gemini-embedding-2", True),
+    ("gemini-embedding-2", False),
+    ("openai-embedding-3-small", False),
+])
+@pytest.mark.parametrize("max_attempts", [1, 2])
+def test_retry_limit_counts_http_requests(model, literal_text, max_attempts, wire):
+    wire["unavailable"] = True
+    with pytest.raises(RouterError, match="PROVIDER_ERROR"):
+        get_embedding(model, "text", literal_text=literal_text, config=CONFIG,
+                      timeout=15, max_attempts=max_attempts)
+    assert len(wire["requests"]) == max_attempts
 
 
 def test_explicit_local_image_still_uses_native_inline_data(tmp_path, wire):

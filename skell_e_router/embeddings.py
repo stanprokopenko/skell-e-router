@@ -25,6 +25,17 @@ from .utils import (
 Modality = Literal["text", "image", "audio", "video", "pdf"]
 
 
+class _NoSDKRetries(int):
+    """LiteLLM 1.106.6 selects max_retries or DEFAULT_MAX_RETRIES.
+
+    Keep zero through that truth check. The OpenAI SDK counts retries
+    numerically. This avoids changing global defaults for concurrent calls.
+    """
+
+    def __bool__(self) -> bool:
+        return True
+
+
 def _modality_from_mime(mime: str | None) -> Modality:
     """Map a MIME type string to a Modality. Unknown / None → 'text'."""
     if not mime:
@@ -386,7 +397,8 @@ def get_embedding(
             Retries can make the whole call take longer than this.
         max_attempts: Total tries, including the first, for retryable errors
             (429 without quota exhaustion, 5xx, timeouts, connection errors).
-            ``None`` keeps the default of 3. ``1`` means no retry. Waits
+            ``None`` keeps three router tries plus any SDK retries.
+            ``1`` means no retry. Waits
             between tries follow Retry-After, up to 120 seconds each.
 
     Returns:
@@ -457,6 +469,8 @@ def get_embedding(
 
     perform = _perform_embedding
     if max_attempts is not None:
+        if embedding_model.provider == "openai" or (embedding_model.provider == "gemini" and literal_text):
+            extra_kwargs["max_retries"] = _NoSDKRetries(0)
         # Same retry predicate, wait and reraise as the decorator; only the
         # attempt count changes, and only for this call.
         perform = _perform_embedding.retry_with(stop=stop_after_attempt(max_attempts))
