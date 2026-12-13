@@ -18,22 +18,12 @@ from .utils import (
     provider_error,
     _encode_to_data_uri,
     _is_retryable_exception,
+    _NoSDKRetries,
     _retry_after_wait,
 )
 
 
 Modality = Literal["text", "image", "audio", "video", "pdf"]
-
-
-class _NoSDKRetries(int):
-    """LiteLLM 1.106.6 selects max_retries or DEFAULT_MAX_RETRIES.
-
-    Keep zero through that truth check. The OpenAI SDK counts retries
-    numerically. This avoids changing global defaults for concurrent calls.
-    """
-
-    def __bool__(self) -> bool:
-        return True
 
 
 def _modality_from_mime(mime: str | None) -> Modality:

@@ -732,12 +732,15 @@ def _chunk_has_output(chunk) -> bool:
 
 
 def _call_gemini_direct(model_name: str, contents: list, system_instruction: str | None,
-                        config, tools, api_key: str, discarded: list | None = None) -> object:
+                        config, tools, api_key: str, discarded: list | None = None,
+                        max_attempts: int | None = None) -> object:
     """Call the Google genai SDK with retry on transient errors.
 
     Retries up to 3 attempts on timeout, 429, and 5xx errors, and when Gemini
     ends the answer with a finish reason in _MALFORMED_FINISH_REASONS. Raises
     MalformedProviderResponse if the last attempt is still malformed.
+    ``max_attempts`` replaces the 3; it counts every request, resends of a
+    malformed answer included.
 
     Pass a list as ``discarded`` to receive the malformed responses that were
     thrown away before the returned one; Gemini reports usage for them.
@@ -773,13 +776,14 @@ def _call_gemini_direct(model_name: str, contents: list, system_instruction: str
         config=config,
     )
 
-    for attempt in range(1, _MAX_ATTEMPTS + 1):
+    attempts = _MAX_ATTEMPTS if max_attempts is None else max_attempts
+    for attempt in range(1, attempts + 1):
         try:
             request_start = time.perf_counter()
             response = client.models.generate_content(**call_kwargs)
             request_duration = time.perf_counter() - request_start
         except Exception as e:
-            if _is_transient_error(e) and attempt < _MAX_ATTEMPTS:
+            if _is_transient_error(e) and attempt < attempts:
                 wait_time = 2 ** attempt  # 2s, 4s
                 time.sleep(wait_time)
                 continue
@@ -789,7 +793,7 @@ def _call_gemini_direct(model_name: str, contents: list, system_instruction: str
             return response, request_duration
         # Gemini discarded its own output. The same request usually succeeds
         # when sent again, so resend it instead of returning a broken answer.
-        if attempt == _MAX_ATTEMPTS:
+        if attempt == attempts:
             raise MalformedProviderResponse(malformed, attempts=attempt)
         if discarded is not None:
             discarded.append(response)
@@ -826,13 +830,15 @@ def _limit_stream_wait(stream, seconds: float, clock=None):
 
 
 def _call_gemini_direct_stream(model_name: str, contents: list, system_instruction: str | None,
-                               config, tools, api_key: str, timeout: float | None = None):
+                               config, tools, api_key: str, timeout: float | None = None,
+                               max_attempts: int | None = None):
     """Call the Google genai SDK with streaming. Returns an iterator of chunks.
 
     Same retry logic as _call_gemini_direct (retry before first chunk), plus
     _retry_malformed_stream for a malformed finish reason. ``timeout`` (seconds)
     limits how long each stream may keep the caller waiting in total; see
-    _limit_stream_wait.
+    _limit_stream_wait. ``max_attempts`` replaces the 3 tries for opening a
+    stream and the 3 streams _retry_malformed_stream may open.
     """
     if not GENAI_AVAILABLE:
         raise ImportError(
@@ -865,27 +871,29 @@ def _call_gemini_direct_stream(model_name: str, contents: list, system_instructi
         config=config,
     )
 
+    attempts = _MAX_ATTEMPTS if max_attempts is None else max_attempts
+
     def open_stream():
-        for attempt in range(1, _MAX_ATTEMPTS + 1):
+        for attempt in range(1, attempts + 1):
             try:
                 stream = client.models.generate_content_stream(**call_kwargs)
                 return stream if timeout is None else _limit_stream_wait(stream, timeout)
             except Exception as e:
-                if _is_transient_error(e) and attempt < _MAX_ATTEMPTS:
+                if _is_transient_error(e) and attempt < attempts:
                     wait_time = 2 ** attempt
                     time.sleep(wait_time)
                     continue
                 raise
 
     # Open the first stream now so request errors surface at call time.
-    return _retry_malformed_stream(open_stream(), open_stream)
+    return _retry_malformed_stream(open_stream(), open_stream, attempts)
 
 
-def _retry_malformed_stream(stream, open_stream):
+def _retry_malformed_stream(stream, open_stream, max_attempts: int = _MAX_ATTEMPTS):
     """Yield stream chunks, handling the finish reasons in _MALFORMED_FINISH_REASONS.
 
     If Gemini reports its output as malformed before the caller has received any
-    text or tool call, the request is sent again (up to _MAX_ATTEMPTS streams).
+    text or tool call, the request is sent again (up to ``max_attempts`` streams).
     Once output has been delivered it cannot be taken back, so the stream ends
     with MalformedProviderResponse and the caller knows the answer is incomplete.
     The malformed chunk itself is never yielded.
@@ -913,7 +921,7 @@ def _retry_malformed_stream(stream, open_stream):
         close = getattr(stream, "close", None)
         if callable(close):
             close()
-        if delivered or attempt == _MAX_ATTEMPTS:
+        if delivered or attempt == max_attempts:
             raise MalformedProviderResponse(malformed, attempts=attempt, partial_output=delivered)
         attempt += 1
         stream = open_stream()

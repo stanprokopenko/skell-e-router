@@ -1,5 +1,18 @@
 # Changelog
 
+## 3.58.0 - 2026-12-12
+
+A retry limit for `ask_ai`.
+
+- **New:** `ask_ai(..., max_attempts=None)`, keyword-only. It is the total number of HTTP requests one call may send for retryable failures, counting the first, and must be an integer of at least 1; `1` turns retries off. Invalid values raise `INVALID_PARAM` before any request. It means the same as in `get_embedding` and `classify`. With `timeout=N, max_attempts=1` a call that cannot finish gives up after about N seconds.
+- With `max_attempts` set, the router also takes over the retries hidden inside the provider libraries for that call. The Anthropic SDK and the OpenAI SDK inside LiteLLM each send up to 3 requests per router try, so a failing call to Claude, an OpenAI model, DeepInfra, Meta or Moonshot sent up to 9. Now the number counts every request. On Gemini, resends of a malformed answer count as attempts.
+- Left at `None`, a call behaves as before on every path: 3 router tries, and the inner retries stay on.
+- A Gemini stream sends one request whatever the limit. The router has never retried a failed Gemini stream request, and `max_attempts` caps requests without adding retries there ([tasks](docs/TASKS.md)).
+
+Verified without network calls on two sets of libraries: LiteLLM 1.100.1, anthropic 1.5.0, openai 2.54.0 and google-genai 2.23.0, and a fresh install with LiteLLM 1.113.3, anthropic 2.20.0, openai 3.68.0 and google-genai 3.9.0. The new tests run the real libraries against a local server that answers 503 and count the requests that arrive. `max_attempts` of 1, 2 and 4 sends 1, 2 and 4 requests on direct Gemini, direct Claude (chat and stream), OpenAI chat, the OpenAI Responses bridge, xAI, DeepInfra, Groq, OpenRouter, a model with its own `api_base` (Meta), and Claude and Gemini through LiteLLM. Neither `max_attempts` nor `max_retries` appears in a request body. Left out, a call sends 3 requests on Gemini and xAI and 9 on Claude, OpenAI, DeepInfra and Meta, as before. The same tests failed on 3.57.3. A test fails when a provider is registered without a route in that file, because LiteLLM treats `max_retries` differently per provider: it dropped it for DeepInfra until the router named it in `allowed_openai_params`, and naming it for Claude through LiteLLM put it in the request body.
+
+Verified with real calls on 2026-12-12 to Gemini, Claude, OpenAI, xAI, DeepInfra, Groq, OpenRouter and Moonshot. A one-word prompt with `max_attempts=1` answered on every route. A 1,500 word story with `timeout=1, max_attempts=1` failed as a timeout after 1.00 to 1.11 seconds on every non-streaming route and on the Gemini stream. With `max_attempts` left out, the same call took 9.1 seconds on Gemini, 15.5 on OpenAI and 19.4 on Claude. A Claude stream with `timeout=1` ran to the end in 23 seconds, because outside Gemini the timeout covers the wait for each chunk and that stream kept sending. Meta was not called, there is no key for it in the vault.
+
 ## 3.57.3 - 2026-12-12
 
 `ask_ai(..., timeout=N)` works on Gemini for N under 10 seconds.

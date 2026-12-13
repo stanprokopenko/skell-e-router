@@ -595,11 +595,32 @@ def _build_create_params(ai_model, kwargs: dict) -> tuple[dict, dict | None]:
     return params, extra_headers
 
 
+def _client_and_attempts(api_key: str, max_attempts: int | None, stream: bool = False):
+    """Return the SDK client and how many times the router may call it.
+
+    By default the router tries 3 times and the Anthropic SDK sends up to 3
+    requests inside each try. With ``max_attempts`` set, the two never
+    multiply and the number counts every request. A normal call turns the
+    SDK's retries off and the router does all of them. A stream sends nothing
+    until the caller enters it, after the router's loop has returned, so there
+    the SDK does all of them and the router calls once.
+    """
+    client = _get_anthropic_client(api_key)
+    if max_attempts is None:
+        return client, 3
+    if stream:
+        return client.with_options(max_retries=max_attempts - 1), 1
+    return client.with_options(max_retries=0), max_attempts
+
+
 def _call_anthropic_direct(model_name: str, messages: list[dict], system_prompt: str | None,
-                           params: dict, extra_headers: dict | None, api_key: str) -> object:
+                           params: dict, extra_headers: dict | None, api_key: str,
+                           max_attempts: int | None = None) -> object:
     """Call the Anthropic SDK with retry on transient errors.
 
     Retries up to 3 attempts on timeout, connection, rate limit, and 5xx errors.
+    ``max_attempts`` replaces the 3 and caps the total requests; see
+    _client_and_attempts.
     """
     if not ANTHROPIC_AVAILABLE:
         raise ImportError(
@@ -611,7 +632,7 @@ def _call_anthropic_direct(model_name: str, messages: list[dict], system_prompt:
     if model_name.startswith("anthropic/"):
         model_name = model_name[len("anthropic/"):]
 
-    client = _get_anthropic_client(api_key)
+    client, max_attempts = _client_and_attempts(api_key, max_attempts)
 
     call_kwargs = dict(model=model_name, messages=messages, **params)
     if system_prompt:
@@ -619,7 +640,6 @@ def _call_anthropic_direct(model_name: str, messages: list[dict], system_prompt:
     if extra_headers:
         call_kwargs["extra_headers"] = extra_headers
 
-    max_attempts = 3
     for attempt in range(1, max_attempts + 1):
         try:
             request_start = time.perf_counter()
@@ -639,7 +659,8 @@ def _call_anthropic_direct(model_name: str, messages: list[dict], system_prompt:
 
 
 def _call_anthropic_direct_stream(model_name: str, messages: list[dict], system_prompt: str | None,
-                                  params: dict, extra_headers: dict | None, api_key: str):
+                                  params: dict, extra_headers: dict | None, api_key: str,
+                                  max_attempts: int | None = None):
     """Call the Anthropic SDK with streaming. Returns a stream context manager.
 
     Same retry logic as _call_anthropic_direct (retry before first event).
@@ -654,7 +675,7 @@ def _call_anthropic_direct_stream(model_name: str, messages: list[dict], system_
     if model_name.startswith("anthropic/"):
         model_name = model_name[len("anthropic/"):]
 
-    client = _get_anthropic_client(api_key)
+    client, max_attempts = _client_and_attempts(api_key, max_attempts, stream=True)
 
     call_kwargs = dict(model=model_name, messages=messages, **params)
     if system_prompt:
@@ -662,7 +683,6 @@ def _call_anthropic_direct_stream(model_name: str, messages: list[dict], system_
     if extra_headers:
         call_kwargs["extra_headers"] = extra_headers
 
-    max_attempts = 3
     for attempt in range(1, max_attempts + 1):
         try:
             stream = client.messages.stream(**call_kwargs)

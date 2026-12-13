@@ -67,6 +67,25 @@ class RouterError(Exception):
 REQUIRED_ENV_KEYS = ["OPENAI_API_KEY", "GEMINI_API_KEY", "ANTHROPIC_API_KEY", "GROQ_API_KEY", "XAI_API_KEY", "DEEPINFRA_API_KEY"]
 FALLBACK_WAIT = wait_random_exponential(min=1, max=10)
 
+
+class _NoSDKRetries(int):
+    """A zero for LiteLLM's ``max_retries`` that survives its truth check.
+
+    LiteLLM 1.106.6 selects ``max_retries or DEFAULT_MAX_RETRIES``, which turns
+    a plain 0 back into the default. The OpenAI SDK counts retries numerically.
+    This avoids changing global defaults for concurrent calls.
+    """
+
+    def __bool__(self) -> bool:
+        return True
+
+
+# Providers where LiteLLM drops max_retries as an unsupported model parameter
+# unless allowed_openai_params names it. Naming it for every provider is wrong:
+# on Anthropic through LiteLLM it then lands in the request body. Checked per
+# provider by tests/test_ask_ai_max_attempts.py on LiteLLM 1.100.1 and 1.113.3.
+_MAX_RETRIES_NEEDS_ALLOWING = frozenset({"deepinfra"})
+
 # Maps model provider names to their corresponding environment variable key names.
 # Config dict keys use the lowercase form (e.g., "openai_api_key").
 PROVIDER_ENV_KEY = {
@@ -1271,7 +1290,7 @@ def _build_ai_response(
 
 def _ask_ai_direct_gemini(ai_model: AIModel, messages: list[dict], api_key: str | None,
                           verbosity: str, rich_response: bool, config: dict | None,
-                          kwargs: dict) -> str | AIResponse:
+                          kwargs: dict, max_attempts: int | None = None) -> str | AIResponse:
     """Call Gemini via google-genai SDK directly, bypassing LiteLLM for lower latency."""
     # Resolve API key: explicit > config > env
     if not api_key:
@@ -1305,6 +1324,7 @@ def _ask_ai_direct_gemini(ai_model: AIModel, messages: list[dict], api_key: str 
                 tools=tools,
                 api_key=api_key,
                 timeout=kwargs.get("timeout"),
+                max_attempts=max_attempts,
             )
             return safe_iterator(stream_result, RouterError, details={
                 "provider": ai_model.provider, "model": ai_model.name, "direct_sdk": True})
@@ -1319,6 +1339,7 @@ def _ask_ai_direct_gemini(ai_model: AIModel, messages: list[dict], api_key: str 
             tools=tools,
             api_key=api_key,
             discarded=discarded,
+            max_attempts=max_attempts,
         )
         total_duration_s = time.perf_counter() - start_time
 
@@ -1339,7 +1360,8 @@ def _ask_ai_direct_gemini(ai_model: AIModel, messages: list[dict], api_key: str 
 
 def _ask_ai_direct_anthropic(ai_model: AIModel, messages: list[dict], api_key: str | None,
                              verbosity: str, rich_response: bool, config: dict | None,
-                             kwargs: dict, enable_caching: bool = False) -> str | AIResponse:
+                             kwargs: dict, enable_caching: bool = False,
+                             max_attempts: int | None = None) -> str | AIResponse:
     """Call Anthropic via anthropic SDK directly, bypassing LiteLLM for lower latency."""
     # Resolve API key: explicit > config > env
     if not api_key:
@@ -1367,6 +1389,7 @@ def _ask_ai_direct_anthropic(ai_model: AIModel, messages: list[dict], api_key: s
                 params=params,
                 extra_headers=extra_headers,
                 api_key=api_key,
+                max_attempts=max_attempts,
             )
             return SafeStream(stream_result, RouterError, details={
                 "provider": ai_model.provider, "model": ai_model.name, "direct_sdk": True})
@@ -1379,6 +1402,7 @@ def _ask_ai_direct_anthropic(ai_model: AIModel, messages: list[dict], api_key: s
             params=params,
             extra_headers=extra_headers,
             api_key=api_key,
+            max_attempts=max_attempts,
         )
         total_duration_s = time.perf_counter() - start_time
 
@@ -1464,6 +1488,8 @@ def ask_ai(
     direct_sdk: bool | None = None,
     enable_caching: bool = False,
     video: list[str | GeminiFileRef] | None = None,
+    *,
+    max_attempts: int | None = None,
     **kwargs
 ) -> str: ...
 
@@ -1481,10 +1507,12 @@ def ask_ai(
     direct_sdk: bool | None = None,
     enable_caching: bool = False,
     video: list[str | GeminiFileRef] | None = None,
+    *,
+    max_attempts: int | None = None,
     **kwargs
 ) -> AIResponse: ...
 
-def ask_ai(model_alias: str, user_input: str | list[dict], system_message: str = None, verbosity: str = 'none', rich_response: bool = False, config: dict | None = None, images: list[str] | None = None, audio: list[str] | None = None, files: list[GeminiFileRef] | None = None, direct_sdk: bool | None = None, enable_caching: bool = False, video: list[str | GeminiFileRef] | None = None, **kwargs) -> str | AIResponse:
+def ask_ai(model_alias: str, user_input: str | list[dict], system_message: str = None, verbosity: str = 'none', rich_response: bool = False, config: dict | None = None, images: list[str] | None = None, audio: list[str] | None = None, files: list[GeminiFileRef] | None = None, direct_sdk: bool | None = None, enable_caching: bool = False, video: list[str | GeminiFileRef] | None = None, *, max_attempts: int | None = None, **kwargs) -> str | AIResponse:
 
     verbosity = verbosity.lower()
     if verbosity not in ['none', 'response', 'info', 'debug']:
@@ -1498,6 +1526,11 @@ def ask_ai(model_alias: str, user_input: str | list[dict], system_message: str =
             del kwargs["timeout"]
         elif type(timeout) not in (int, float) or not math.isfinite(timeout) or timeout <= 0:
             raise RouterError(code="INVALID_PARAM", message="timeout must be a finite positive number or None")
+
+    # max_attempts is the total number of HTTP requests for this call, the first
+    # included. None keeps each path's own retries.
+    if max_attempts is not None and (type(max_attempts) is not int or max_attempts < 1):
+        raise RouterError(code="INVALID_PARAM", message="max_attempts must be a positive integer or None")
 
     # These helpers will raise RouterError on failure
     ai_model = resolve_model_alias(model_alias)
@@ -1517,11 +1550,12 @@ def ask_ai(model_alias: str, user_input: str | list[dict], system_message: str =
     # direct_sdk=True/False overrides the model default; None falls back to ai_model.use_direct_sdk.
     use_direct = direct_sdk if direct_sdk is not None else ai_model.use_direct_sdk
     if use_direct and ai_model.is_gemini:
-        return _ask_ai_direct_gemini(ai_model, messages, api_key, verbosity, rich_response, config, kwargs)
+        return _ask_ai_direct_gemini(ai_model, messages, api_key, verbosity, rich_response, config, kwargs,
+                                     max_attempts=max_attempts)
 
     if use_direct and ai_model.is_anthropic:
         return _ask_ai_direct_anthropic(ai_model, messages, api_key, verbosity, rich_response, config, kwargs,
-                                        enable_caching=enable_caching)
+                                        enable_caching=enable_caching, max_attempts=max_attempts)
 
     # Anthropic prompt caching is opt-in (unlike OpenAI/Gemini/xAI, which cache
     # automatically). enable_caching only affects Anthropic models; it is a
@@ -1550,9 +1584,19 @@ def ask_ai(model_alias: str, user_input: str | list[dict], system_message: str =
     completion_model_name = _completion_model_name(ai_model)
     _print_request_details(messages, kwargs, completion_model_name, verbosity)
 
+    perform = _perform_completion
+    if max_attempts is not None:
+        # The OpenAI SDK inside LiteLLM sends up to 3 requests per call. Switch
+        # that off so max_attempts counts every request. Same retry predicate
+        # and wait as the decorator; only the attempt count changes.
+        kwargs["max_retries"] = _NoSDKRetries(0)
+        if ai_model.provider in _MAX_RETRIES_NEEDS_ALLOWING:
+            kwargs["allowed_openai_params"] = [*(kwargs.get("allowed_openai_params") or []), "max_retries"]
+        perform = _perform_completion.retry_with(stop=stop_after_attempt(max_attempts))
+
     try:
         start_time = time.perf_counter()
-        response, request_duration_s = _perform_completion(
+        response, request_duration_s = perform(
             model_name=completion_model_name,
             messages=messages,
             api_key=api_key,

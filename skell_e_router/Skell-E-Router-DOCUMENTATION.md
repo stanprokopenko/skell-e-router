@@ -1353,11 +1353,14 @@ Cost is computed from hardcoded per-1M-token rates:
 
 ```python
 response = ask_ai("gemini-3.5-flash-lite", "Classify this message.", timeout=10)
+
+# A hard ceiling: one attempt of at most 2.5 seconds, then RouterError.
+response = ask_ai("gemini-3.5-flash-lite", "Classify this message.", timeout=2.5, max_attempts=1)
 ```
 
 `ask_ai(..., timeout=N)` limits each HTTP attempt to N seconds on every provider. Use a finite positive number. `None` or leaving it out keeps the provider SDK's own limit. Any other value raises `INVALID_PARAM` before a request goes out. A call that runs out of time raises `RouterError` with `details["category"] == "timeout"`.
 
-The limit applies to one attempt, and the router retries a timeout like any other transient failure (see Retry Policy below). The Anthropic SDK also retries inside each attempt. With `timeout=0.05` on December 12, 2026, the whole call failed after 2.5 to 11 seconds depending on the provider. If you need a hard ceiling on the whole call, enforce it in your own code as well.
+The limit applies to one attempt, and the router retries a timeout like any other transient failure (see Retry Policy below). The Anthropic SDK also retries inside each attempt. With `timeout=0.05` on December 12, 2026, the whole call failed after 2.5 to 11 seconds depending on the provider. For a ceiling on the whole call, add `max_attempts=1` (see Retry Policy below). On December 12, 2026, a call that could not finish inside `timeout=1` gave up after 1.05 to 1.08 seconds with `max_attempts=1` on Gemini, Claude, OpenAI and xAI. With `max_attempts` left out the same call took 9.1 seconds on Gemini, 15.5 on OpenAI and 19.4 on Claude.
 
 On a Gemini stream the limit covers the whole stream. Once the stream has kept you waiting N seconds in total, it ends with a timeout error. Time your code spends between chunks does not count. On other providers the limit covers the wait for each chunk, so a stream that keeps sending can run longer than N.
 
@@ -1372,6 +1375,22 @@ The router has an internal retry up to 3 times before sending the response.
 - Retries: only on network/timeout errors, HTTP 500/502/503/504, and 429 without quota/billing exhaustion.
 - No retry: bad params (4xx), auth/permission errors, not found, quota/billing 429, policy blocks.
 - Backoff: exponential with jitter; if `Retry-After` is present on 429/503, it is honored up to a maximum of 120 seconds. If `Retry-After` exceeds 120 seconds, no retry is attempted and the error is returned.
+
+### `max_attempts`
+
+```python
+response = ask_ai("claude-haiku-4-5", "Classify this message.", max_attempts=1)
+```
+
+`ask_ai(..., max_attempts=N)` sets the total number of HTTP requests one call may send for retryable failures, the first request included. `1` turns retries off. It is keyword-only and works on every provider. Use a whole number of 1 or more. Any other value raises `INVALID_PARAM` before a request goes out. It means the same as in `get_embedding` and `classify`.
+
+`None` or leaving it out keeps the retries above, and the hidden ones inside the provider libraries. The Anthropic SDK and the OpenAI SDK each send up to 3 requests inside one router try, so a failing call to Claude, an OpenAI model, DeepInfra, Meta or Moonshot sends up to 9. With `max_attempts` set, the router takes those inner retries over for that call and the number counts every request. `max_attempts=3` on Claude therefore sends 3 requests, not 9.
+
+The waits between attempts stay the same, so `max_attempts=2` with `timeout=1` can take 1 + 2 + 1 seconds on Gemini. On Gemini a malformed answer the router would resend counts as an attempt too.
+
+A Gemini stream sends one request whatever the limit. The router does not retry a failed Gemini stream request, with or without `max_attempts`.
+
+`max_attempts` does not shorten a stream that has started. Pair it with `timeout` and read the stream note under Request timeout.
 
 ---
 
