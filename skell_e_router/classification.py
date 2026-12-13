@@ -265,7 +265,8 @@ def classify(model: str, state: str | dict | list, questions: dict, *,
     Context limits are provider-enforced, using the provider's tokenizer.
     Optional base64 image assets enable the provider's image preview header.
     Reference their IDs in state, instructions or criteria. Image availability
-    is provider-enforced; image cost is unknown until pricing is published.
+    is provider-enforced. TypeSafe counts image tokens in input_tokens and
+    bills them at the text input rate, so cost covers images too.
     """
     selected = resolve_classification_alias(model)
     if type(timeout) not in (int, float) or not math.isfinite(timeout) or timeout <= 0:
@@ -302,6 +303,4 @@ def classify(model: str, state: str | dict | list, questions: dict, *,
         RouterError, details=details,
     )
     result.duration_seconds = time.perf_counter() - started
-    if assets is not None:
-        result.cost = None
     return result

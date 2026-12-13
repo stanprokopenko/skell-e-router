@@ -472,6 +472,11 @@ def _build_create_params(ai_model, kwargs: dict) -> tuple[dict, dict | None]:
         if param in kwargs and param in ai_model.supported_params:
             params[param] = kwargs[param]
 
+    # timeout (seconds, validated by ask_ai) is a per-request option of the SDK's
+    # create() and stream(), not a model parameter.
+    if kwargs.get("timeout") is not None:
+        params["timeout"] = kwargs["timeout"]
+
     # stop -> stop_sequences (ensure list)
     if "stop" in kwargs:
         stop = kwargs["stop"]

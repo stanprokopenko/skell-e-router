@@ -1,5 +1,11 @@
 # Active Tasks & Deferred Follow-ups
 
+## ask_ai timeout, Gemini minimal effort and Jev image cost, 2026-12-12
+
+- [x] Released 3.57.2: `ask_ai(timeout=N)` reaches every provider path, `reasoning_effort="minimal"` works on `gemini-3.5-flash-lite`, and `classify()` reports cost for image calls. Each was reproduced with a real call first and verified with real calls after ([changelog](../CHANGELOG.md)).
+- [ ] `ask_ai` has no `max_attempts`, so a timeout is retried up to three times and a 10 second limit on Claude can take far longer to fail, because the Anthropic SDK also retries inside each attempt. `get_embedding` and `classify` already take `max_attempts`. Add it to `ask_ai` when a caller needs a hard ceiling on the whole call.
+- [ ] skell-e-web still sends no `reasoning_effort` to `gemini-3.5-flash-lite` in `backend/rag/routing.py` as a workaround. It can send `minimal` once it installs 3.57.2.
+
 ## GPT-6.3 Astra and GPT-6.2 Astra, 2026-12-11
 
 - [x] Released 3.56.0 with `gpt-6.3-astra` (OpenAI, released December 11) and `gpt-6.2-astra` (released November 17, never registered before). Both: $8/$40/$0.40 per 1M, 2x input and 1.5x output above 272K input tokens, 1,050,000 context, 128,000 max output, effort `low` to `max`. Real calls passed at every effort, with tools and with streaming.
@@ -79,7 +85,8 @@
 - [x] Tested Jev 1.14's box question on pencil-tip position against Stan's 23 labeled tip points (router 3.43.0 added box support). Median miss 121 source px against a 452 px baseline, mark inside the box 43% of the time, confidence honest; a region finder, not a contact-point detector. [Scored results](jev-images/2026-11-04-results.md#pencil-tip-box-added-later-on-2026-11-04).
 - [x] Stan declined a fresh-frame confirmation of the reworded hand question on 2026-11-04; its 98% stands as measured on the 52 frames the wording was tuned against, and he confirmed the S-12 "first marks" label.
 - [ ] Handed off: Jev tool-tip tracker prototype (hand-holding-tool gate, tip box, crop-and-refine, smoothing, overlay video, speed and cost ledger) on one minute of the stroke-detection test take. Brief in [handoffs/2026-11-04-jev-tool-tip-tracker.md](handoffs/2026-11-04-jev-tool-tip-tracker.md); lives in solar-sailer `benchmarks/jev-tool-tip-tracker/`.
-- [ ] Confirm TypeSafe's image billing rate with TypeSafe; all Jev image costs are the text rate applied to reported tokens. Jev rejects images under 512 px wide, so a Solar Sailer adoption would raise its 384 px import frames.
+- [x] TypeSafe published its image billing on docs.typesafe.ai/images: image tokens count in `usage.input_tokens` at the text input rate. Router 3.57.2 reports image cost on that basis.
+- [ ] Jev rejects images under 512 px wide, so a Solar Sailer adoption would raise its 384 px import frames.
 
 - [x] Added and authenticated Jev support, including all three aliases and Choice/Noul/Score. The 333-call fixture benchmark verified integration and measured speed/cost, but used examples covered by deterministic rules. It does not establish whether Jev can replace an existing AI step. Total task API spend was about $0.0461. No production routing changed. [Evidence and corrected interpretation](jev-classification.md).
 - [x] Compared Jev with gpt-5.6-luna on three real AI steps on 2026-09-19: chat routing in skell-e-web (565 labeled messages, Jev 92.4% vs Luna 87.4% vs production 86.9%), support spam triage (120 tickets labeled by the lead, roughly a tie, Jev cheapest and fastest), and rough cut sentence rating in solar-sailer (five episodes, Luna ahead). Runners in scripts/jev_real/, results in docs/jev-real/, Stan-facing write-up in [jev-classification.md](jev-classification.md). Task spend $0.78. No production change.

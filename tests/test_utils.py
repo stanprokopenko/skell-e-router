@@ -2102,3 +2102,118 @@ class TestCustomApiBaseEffortViaExtraBody:
         with pytest.raises(RouterError) as exc:
             _handle_model_specific_params(MODEL_CONFIG["muse-ember-1.1"], {"reasoning_effort": "none"})
         assert exc.value.code == "INVALID_PARAM"
+
+
+# ---------------------------------------------------------------------------
+# ask_ai(timeout=...): the per-request time limit must reach every transport.
+# Regression: the direct Gemini and Anthropic builders ignored it and the
+# LiteLLM path filtered it out with the unsupported sampling params, so a
+# caller's timeout never applied and a hung request ran to the SDK default.
+# ---------------------------------------------------------------------------
+
+class TestAskAiTimeout:
+
+    ENV = {v: "x" for v in PROVIDER_ENV_KEY.values()}
+
+    def _gemini(self, method="generate_content", **ask_kwargs):
+        from tests.helpers import make_gemini_response
+        import skell_e_router.gemini_direct as gd
+        pytest.importorskip("google.genai.types")
+        mock_genai = MagicMock()
+        call = getattr(mock_genai.Client.return_value.models, method)
+        call.return_value = iter([]) if method.endswith("stream") else make_gemini_response()
+        gd._client_cache.clear()
+        try:
+            with patch("skell_e_router.gemini_direct.GENAI_AVAILABLE", True), \
+                 patch("skell_e_router.gemini_direct.genai", mock_genai):
+                result = ask_ai("gemini-3.5-flash-lite", "hi",
+                                config={"gemini_api_key": FAKE_GEMINI_KEY}, **ask_kwargs)
+                if method.endswith("stream"):
+                    list(result)
+        finally:
+            gd._client_cache.clear()
+        call.assert_called_once()
+        return call.call_args.kwargs["config"]
+
+    def test_gemini_direct_gets_timeout_in_milliseconds(self):
+        assert MODEL_CONFIG["gemini-3.5-flash-lite"].use_direct_sdk
+        assert self._gemini(timeout=2.5).http_options.timeout == 2500
+
+    def test_gemini_direct_timeout_survives_system_message_rebuild(self):
+        config = self._gemini(timeout=4, system_message="Be brief.")
+        assert config.http_options.timeout == 4000
+        assert config.system_instruction == "Be brief."
+
+    def test_gemini_direct_stream_gets_timeout(self):
+        config = self._gemini("generate_content_stream", timeout=3, stream=True)
+        assert config.http_options.timeout == 3000
+
+    def test_gemini_direct_timeout_rides_with_minimal_effort(self):
+        http = self._gemini(timeout=3, reasoning_effort="minimal").http_options
+        assert http.timeout == 3000
+        assert http.extra_body == {"generationConfig": {"thinkingConfig": {"thinkingLevel": "MINIMAL"}}}
+
+    @pytest.mark.parametrize("ask_kwargs", [{}, {"timeout": None}])
+    def test_gemini_direct_without_timeout_sets_no_http_options(self, ask_kwargs):
+        assert self._gemini(**ask_kwargs).http_options is None
+
+    @pytest.mark.parametrize("ask_kwargs,expected", [({"timeout": 2.5}, 2.5), ({}, None), ({"timeout": None}, None)])
+    def test_anthropic_direct_gets_timeout_in_seconds(self, ask_kwargs, expected):
+        from tests.helpers import make_anthropic_response, FAKE_ANTHROPIC_KEY
+        import skell_e_router.anthropic_direct as ad
+        assert MODEL_CONFIG["claude-haiku-4-5"].use_direct_sdk
+        mock_anthropic = MagicMock()
+        create = mock_anthropic.Anthropic.return_value.messages.create
+        create.return_value = make_anthropic_response()
+        ad._client_cache.clear()
+        try:
+            with patch("skell_e_router.anthropic_direct.ANTHROPIC_AVAILABLE", True), \
+                 patch("skell_e_router.anthropic_direct.anthropic", mock_anthropic):
+                ask_ai("claude-haiku-4-5", "hi", max_tokens=100,
+                       config={"anthropic_api_key": FAKE_ANTHROPIC_KEY}, **ask_kwargs)
+        finally:
+            ad._client_cache.clear()
+        create.assert_called_once()
+        if expected is None:
+            assert "timeout" not in create.call_args.kwargs
+        else:
+            assert create.call_args.kwargs["timeout"] == expected
+
+    @pytest.mark.parametrize("ask_kwargs,expected", [({"timeout": 2.5}, 2.5), ({}, None), ({"timeout": None}, None)])
+    @patch("skell_e_router.utils.litellm")
+    def test_litellm_path_gets_timeout_in_seconds(self, mock_litellm, ask_kwargs, expected):
+        mock_litellm.completion.return_value = make_litellm_response("ok")
+        mock_litellm.drop_params = True
+        with patch.dict(os.environ, self.ENV):
+            ask_ai("gpt-5", "hi", **ask_kwargs)
+        sent = mock_litellm.completion.call_args.kwargs
+        if expected is None:
+            assert "timeout" not in sent
+        else:
+            assert sent["timeout"] == expected
+
+    @patch("skell_e_router.utils.litellm")
+    @patch("skell_e_router.openai_responses.complete_openai_responses")
+    def test_responses_bridge_gets_timeout(self, mock_responses, mock_litellm):
+        mock_responses.return_value = make_litellm_response("ok")
+        mock_litellm.drop_params = True
+        with patch.dict(os.environ, self.ENV):
+            ask_ai("gpt-6-luna", "hi", timeout=7)
+        assert mock_responses.call_args.kwargs["timeout"] == 7
+
+    @pytest.mark.parametrize("alias", ["gemini-3.5-flash-lite", "claude-haiku-4-5", "gpt-5"])
+    @pytest.mark.parametrize("bad", [0, -1, float("inf"), float("nan"), "5", True])
+    @patch("skell_e_router.utils.litellm")
+    def test_invalid_timeout_fails_before_any_request(self, mock_litellm, bad, alias):
+        import skell_e_router.gemini_direct as gd
+        import skell_e_router.anthropic_direct as ad
+        with patch.dict(os.environ, self.ENV), \
+             patch.object(gd, "_get_gemini_client") as gemini_client, \
+             patch.object(ad, "_get_anthropic_client") as anthropic_client:
+            with pytest.raises(RouterError) as exc:
+                ask_ai(alias, "hi", timeout=bad)
+        assert exc.value.code == "INVALID_PARAM"
+        assert "timeout" in exc.value.message
+        gemini_client.assert_not_called()
+        anthropic_client.assert_not_called()
+        mock_litellm.completion.assert_not_called()

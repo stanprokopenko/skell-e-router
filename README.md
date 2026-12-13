@@ -62,7 +62,7 @@ Version 3.43.1 fixes two Anthropic tool-loop bugs. A `role: tool` message whose 
 
 Version 3.43.0 adds TypeSafe box questions to `classify()`: `{"type": "box", "instructions": ...}` with image assets returns one `box` of edge fractions plus confidence, validated by the router. Jev 1.14 answers them; Jev 1.13 rejects them. See the [classification reference](skell_e_router/Skell-E-Router-DOCUMENTATION.md#classification-with-jev).
 
-Version 3.42.0 adds `classify(..., assets=...)` for TypeSafe's base64 PNG/JPEG image preview API. A real-frame smoke test passed on Jev 1.13 and 1.14. Image pricing remains unconfirmed, so image calls return `cost=None`. See [image assets](skell_e_router/Skell-E-Router-DOCUMENTATION.md#image-assets).
+Version 3.42.0 adds `classify(..., assets=...)` for TypeSafe's base64 PNG/JPEG image preview API. A real-frame smoke test passed on Jev 1.13 and 1.14. Since 3.57.2 image calls report `cost`: TypeSafe bills image tokens at the text input rate and counts them in `input_tokens`. See [image assets](skell_e_router/Skell-E-Router-DOCUMENTATION.md#image-assets).
 
 ### Image Input (Vision)
 

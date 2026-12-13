@@ -80,7 +80,9 @@ def test_image_assets_use_preview_header_and_preserve_references(image_format, t
     assert sent["headers"] == {"Authorization": "Bearer env-key", "TypeSafe-Danger-Zone-Images": "true"}
     assert sent["timeout"] == 7 and sent["allow_redirects"] is False
     assert result.answers == ANSWER["answers"] and result.input_tokens == 1000
-    assert result.cost is None
+    # TypeSafe bills image tokens at the text input rate and counts them in
+    # usage.input_tokens (docs.typesafe.ai/images, "Image tokens").
+    assert result.cost == pytest.approx(1000 * 0.042 / 1_000_000)
     assert (assets, state, questions) == original
 
 

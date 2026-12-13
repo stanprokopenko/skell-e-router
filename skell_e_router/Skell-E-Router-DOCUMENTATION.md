@@ -388,7 +388,7 @@ result = classify(
 print(result.answers["tip"]["box"])  # {"top": 0.64, "bottom": 0.68, "left": 0.55, "right": 0.58}
 ```
 
-The image transport is available in version 3.42.0. On November 4, 2026, Jev 1.13 and 1.14 each accepted a real-frame image request and correctly detected a visible hand. This verifies account access and one simple answer, not image-classification accuracy. TypeSafe's model page still lists text input. Image requests return `cost=None` because image pricing is unconfirmed; token counts remain available when the provider returns them. Do not use the text token rate as a verified image price. [Smoke evidence](../docs/jev-images/2026-11-04-smoke.json).
+The image transport is available in version 3.42.0. On November 4, 2026, Jev 1.13 and 1.14 each accepted a real-frame image request and correctly detected a visible hand. This verifies account access and one simple answer, not image-classification accuracy. From version 3.57.2 image requests report `cost` like text requests. TypeSafe's [image page](https://docs.typesafe.ai/images) says each image counts as input tokens billed at the text input price, with no separate image charge, and that `usage.input_tokens` includes every image. A 512x512 PNG added 1,448 input tokens on Jev 1.14 on December 12, 2026, about $0.00006. Images and box questions are still a preview on TypeSafe's side. [Smoke evidence](../docs/jev-images/2026-11-04-smoke.json).
 
 ### Models and responses
 
@@ -401,7 +401,7 @@ Set `TYPESAFE_API_KEY` or supply `config={"typesafe_api_key": key}`. Supplying a
 | `answers` | Native answer map, including probabilities and confidence when applicable |
 | `model` | Provider-reported model identifier |
 | `input_tokens`, `output_tokens` | Reported counts, or None if absent |
-| `cost` | Estimated USD for text from the model's per-million input and output rates (Jev: $0.042 input, $0 output), or None for image requests or when a billed token count is unreported |
+| `cost` | Estimated USD from the model's per-million input and output rates (Jev: $0.042 input, $0 output). Image tokens are part of `input_tokens` and bill at the same rate. None when a billed token count is unreported |
 | `duration_seconds` | Wall-clock duration including retries |
 
 Choice answers contain `choice`, `probabilities` and `confidence`. Score answers contain a probability-weighted `score`, `legend`, `probabilities` and `confidence`. Noul answers contain a value named `noul` between zero and one. Box answers contain `box` with `top`, `bottom`, `left` and `right` as fractions of the image from 0 to 1 measured from the top-left corner (the router checks that left is less than right and top less than bottom), plus `confidence`, which may be null. Confidence is not a guarantee of correctness. Malformed responses raise a controlled provider error instead of returning an invented label. Reported usage covers the successful response; failed attempts may incur additional provider charges.
@@ -1183,7 +1183,7 @@ Tool call ids are Gemini's own `function_call.id` when Gemini sends one; the rou
 The direct SDK path handles thinking configuration differently depending on what the model supports:
 
 - **Models with `budget_tokens`** (e.g., `gemini-2.5-flash-lite`): `budget_tokens` maps to `ThinkingConfig(thinking_budget=N)`. `reasoning_effort` also maps to `thinking_budget` (low=1024, medium=2048, high=4096). A model that declares neither parameter also gets a budget, never `thinking_level`, which Gemini 2.5 rejects.
-- **Models with only `reasoning_effort`** (e.g., `gemini-3.1-flash-lite-preview`, `gemini-3-flash-preview`): `reasoning_effort` maps to `ThinkingConfig(thinking_level="LOW"/"MEDIUM"/"HIGH")`. `xhigh`, which only `gemini-4-neon` and `gemini-4-hydrogen` accept, goes to Google as thinking level `XHIGH` in the raw request body, because some `google-genai` releases reject that value in `ThinkingConfig`. `budget_tokens` is converted to the appropriate thinking level (never `xhigh`). This avoids the `ThinkingConfig thinking_budget Extra inputs are not permitted` validation error that occurs when sending `thinking_budget` to models that don't support it.
+- **Models with only `reasoning_effort`** (e.g., `gemini-3.1-flash-lite-preview`, `gemini-3-flash-preview`): `reasoning_effort` maps to `ThinkingConfig(thinking_level="LOW"/"MEDIUM"/"HIGH")`. `minimal`, and `budget_tokens=0` on a model that lists `minimal`, goes to Google as thinking level `MINIMAL` in the raw request body. The router never sends `thinking_budget=0` for it, which `gemini-3.5-flash-lite` rejects with a 400. `xhigh`, which only `gemini-4-neon` and `gemini-4-hydrogen` accept, goes to Google as thinking level `XHIGH` in the raw request body, because some `google-genai` releases reject that value in `ThinkingConfig`. `budget_tokens` is converted to the appropriate thinking level (never `xhigh`). This avoids the `ThinkingConfig thinking_budget Extra inputs are not permitted` validation error that occurs when sending `thinking_budget` to models that don't support it.
 
 ### Limitations
 
@@ -1348,6 +1348,18 @@ Cost is computed from hardcoded per-1M-token rates:
 - **Cost calculation** uses hardcoded pricing rather than LiteLLM's cost table
 
 ---
+
+## Request timeout
+
+```python
+response = ask_ai("gemini-3.5-flash-lite", "Classify this message.", timeout=10)
+```
+
+`ask_ai(..., timeout=N)` limits each HTTP attempt to N seconds on every provider. Use a finite positive number. `None` or leaving it out keeps the provider SDK's own limit. Any other value raises `INVALID_PARAM` before a request goes out. A call that runs out of time raises `RouterError` with `details["category"] == "timeout"`.
+
+The limit applies to one attempt, and the router retries a timeout like any other transient failure (see Retry Policy below). The Anthropic SDK also retries inside each attempt. With `timeout=0.05` on December 12, 2026, the whole call failed after 2.5 to 11 seconds depending on the provider. If you need a hard ceiling on the whole call, enforce it in your own code as well. On a stream the limit covers the wait for each chunk, so a stream that keeps sending can run longer than N.
+
+Before 3.57.2 `ask_ai` dropped `timeout` on every path.
 
 ## Retry Policy
 

@@ -2,6 +2,7 @@ import litellm
 import os
 import io
 import json
+import math
 import inspect
 import logging
 import time
@@ -975,8 +976,9 @@ def _handle_model_specific_params(ai_model: AIModel, kwargs: dict):
     _normalize_openai_output_limit(ai_model, kwargs)
 
     # Filter to include only parameters listed in model's supported_params.
-    # Also allow LiteLLM meta-params that control param forwarding behavior.
-    PASSTHROUGH_KEYS = {"allowed_openai_params", "extra_body"}
+    # Also allow LiteLLM meta-params that control param forwarding behavior, and
+    # timeout, which limits the HTTP request and is not a model parameter.
+    PASSTHROUGH_KEYS = {"allowed_openai_params", "extra_body", "timeout"}
     final_kwargs = {
         key: value
         for key, value in kwargs.items()
@@ -1487,6 +1489,14 @@ def ask_ai(model_alias: str, user_input: str | list[dict], system_message: str =
     if verbosity not in ['none', 'response', 'info', 'debug']:
         print(f"WARNING: Invalid verbosity '{verbosity}'. Must be 'none', 'response', 'info', or 'debug'.\nSetting to 'response'.")
         verbosity = 'response'
+
+    # timeout is seconds per HTTP attempt on every path. None means "not set".
+    if "timeout" in kwargs:
+        timeout = kwargs["timeout"]
+        if timeout is None:
+            del kwargs["timeout"]
+        elif type(timeout) not in (int, float) or not math.isfinite(timeout) or timeout <= 0:
+            raise RouterError(code="INVALID_PARAM", message="timeout must be a finite positive number or None")
 
     # These helpers will raise RouterError on failure
     ai_model = resolve_model_alias(model_alias)

@@ -435,10 +435,61 @@ class TestBuildGenerateConfig:
         tc = config._kw["thinking_config"]
         assert tc.thinking_level == "HIGH"
 
-    def test_reasoning_effort_minimal_disables_thinking(self):
+    def test_reasoning_effort_minimal_sends_minimal_thinking_level(self):
+        """Regression: "minimal" went out as thinking_budget=0, which
+        gemini-3.5-flash-lite rejects with a 400. Every Gemini model that lists
+        "minimal" accepts thinkingLevel MINIMAL (live probe, 2026-12-12)."""
         config, _ = self._call(self._gemini_model(), {"reasoning_effort": "minimal"})
-        tc = config._kw["thinking_config"]
-        assert tc.thinking_budget == 0
+        assert "thinking_config" not in config._kw
+        assert config._kw["http_options"].extra_body == {
+            "generationConfig": {"thinkingConfig": {"thinkingLevel": "MINIMAL"}}
+        }
+
+    def test_budget_tokens_zero_sends_minimal_thinking_level(self):
+        config, _ = self._call(self._gemini_model(), {"budget_tokens": 0})
+        assert "thinking_config" not in config._kw
+        assert config._kw["http_options"].extra_body == {
+            "generationConfig": {"thinkingConfig": {"thinkingLevel": "MINIMAL"}}
+        }
+
+    def test_every_model_listing_minimal_sends_the_thinking_level(self):
+        """The real registry entries, so a model added with "minimal" is covered."""
+        from skell_e_router.model_config import MODEL_CONFIG
+        models = {m.name: m for m in MODEL_CONFIG.values()
+                  if m.provider == "gemini" and "minimal" in (m.accepted_reasoning_efforts or ())
+                  and "budget_tokens" not in m.supported_params}
+        assert "gemini/gemini-3.5-flash-lite" in models
+        for model in models.values():
+            config, _ = self._call(model, {"reasoning_effort": "minimal"})
+            assert "thinking_config" not in config._kw, model.name
+            assert config._kw["http_options"].extra_body == {
+                "generationConfig": {"thinkingConfig": {"thinkingLevel": "MINIMAL"}}
+            }, model.name
+
+    def test_timeout_becomes_http_timeout_in_milliseconds(self):
+        """Regression: ask_ai(timeout=...) never reached the Gemini SDK."""
+        config, _ = self._call(self._gemini_model(), {"timeout": 2.5})
+        assert config._kw["http_options"].timeout == 2500
+        assert "extra_body" not in config._kw["http_options"]._kw
+
+    def test_sub_millisecond_timeout_rounds_up_to_one(self):
+        """0 ms would mean "no limit" to httpx callers; never round down to it."""
+        config, _ = self._call(self._gemini_model(), {"timeout": 0.0001})
+        assert config._kw["http_options"].timeout == 1
+
+    def test_huge_timeout_is_capped_instead_of_overflowing(self):
+        config, _ = self._call(self._gemini_model(), {"timeout": 1e306})
+        assert config._kw["http_options"].timeout == 2**31 - 1
+
+    def test_timeout_keeps_raw_thinking_level(self):
+        model = self._gemini_model(accepted_reasoning_efforts={"low", "medium", "high", "xhigh"})
+        config, _ = self._call(model, {"reasoning_effort": "xhigh", "timeout": 30})
+        http = config._kw["http_options"]
+        assert http.timeout == 30000
+        assert http.extra_body == {"generationConfig": {"thinkingConfig": {"thinkingLevel": "XHIGH"}}}
+
+    def test_no_timeout_adds_no_http_options(self):
+        config, _ = self._call(self._gemini_model(), {"reasoning_effort": "low"})
         assert "http_options" not in config._kw
 
     def test_reasoning_effort_xhigh_goes_in_raw_request_body(self):

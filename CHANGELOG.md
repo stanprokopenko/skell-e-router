@@ -1,5 +1,15 @@
 # Changelog
 
+## 3.57.2 - 2026-12-12
+
+Three fixes reported from skell-e-web.
+
+- **Fixed:** `ask_ai(..., timeout=N)` now limits each HTTP attempt to N seconds. The router used to drop the argument on every path: the direct Gemini and Anthropic builders ignored it and the LiteLLM path filtered it out. A value that is not a finite positive number raises `INVALID_PARAM` before any request; `None` means not set. The router still retries a timeout up to three attempts, so the whole call can outlast N.
+- **Fixed:** `reasoning_effort="minimal"` works on `gemini-3.5-flash-lite`. The direct Gemini path sent `thinking_budget=0`, which that model rejects with a 400. It now sends thinking level `MINIMAL` for every Gemini model that lists `minimal`. `budget_tokens=0` takes the same route. The model list was right; the request was wrong.
+- **Fixed:** `classify()` reports `cost` for calls with image assets. It returned `None` while TypeSafe had no published image price. TypeSafe's [image page](https://docs.typesafe.ai/images) now says image tokens are part of `usage.input_tokens` and bill at the text input price.
+
+Verified with real calls on 2026-12-12 against the fixed source. A 50 ms timeout failed as a timeout on direct Gemini (chat and stream), Gemini through LiteLLM, direct Anthropic, OpenAI chat and the OpenAI Responses bridge, and a 60 second timeout succeeded on all of them. `minimal` answered on `gemini-3.5-flash-lite`, `gemini-3.5-flash`, `gemini-3.6-flash`, `gemini-3-flash-preview` and `gemini-3.1-flash-lite` with no thinking tokens; a direct probe showed Google accepts thinking level `MINIMAL` on all five and rejects it on every other registered Gemini model, as the registry already says. A Jev 1.14 call with one 512x512 PNG reported 1,734 input tokens and a cost of $0.0000728, against 286 tokens without the image.
+
 ## 3.57.1 - 2026-12-12
 
 Setting `max_attempts` now caps HTTP attempts on OpenAI and Gemini literal text embeddings. The SDK previously retried each attempt twice after a 503, so a limit of one could send three requests. Leaving the option unset preserves the existing retry behavior.

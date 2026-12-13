@@ -380,27 +380,30 @@ _SDK_THINKING_LEVELS = {"low": "LOW", "medium": "MEDIUM", "high": "HIGH"}
 # ThinkingLevel before sending anything, so these go in the raw request body, which
 # the SDK merges into generationConfig (verified live on google-genai 1.62 and 2.20).
 _RAW_THINKING_LEVELS = {"xhigh": "XHIGH"}
+# "minimal" is the thinking level MINIMAL, never thinking_budget=0. Every model that
+# lists "minimal" accepts the level and reports no thinking tokens with it, while
+# gemini-3.5-flash-lite answers budget 0 with a 400 (live probe 2026-12-12: 3.5-flash-lite,
+# 3.5-flash, 3.6-flash, 3-flash-preview, 3.1-flash-lite). It travels in the raw body
+# like the levels above because older SDK enums lack MINIMAL. It stays out of
+# _RAW_THINKING_LEVELS, which also lists the efforts LiteLLM cannot send.
+_MINIMAL_THINKING_LEVEL = "MINIMAL"
 
 
 def _apply_thinking_effort(config_kwargs: dict, effort: str) -> None:
     """Set the thinking level for a reasoning_effort string on config_kwargs.
 
-    For models that accept reasoning_effort but not budget_tokens. "minimal" turns
-    thinking off with thinking_budget=0. An effort with no Gemini mapping raises
-    instead of silently changing how much the model thinks.
+    For models that accept reasoning_effort but not budget_tokens. An effort with
+    no Gemini mapping raises instead of silently changing how much the model thinks.
     """
     if effort in _SDK_THINKING_LEVELS:
         config_kwargs["thinking_config"] = types.ThinkingConfig(
             thinking_level=_SDK_THINKING_LEVELS[effort]
         )
-    elif effort in _RAW_THINKING_LEVELS:
+    elif effort in _RAW_THINKING_LEVELS or effort == "minimal":
+        level = _RAW_THINKING_LEVELS.get(effort, _MINIMAL_THINKING_LEVEL)
         config_kwargs["http_options"] = types.HttpOptions(extra_body={
-            "generationConfig": {
-                "thinkingConfig": {"thinkingLevel": _RAW_THINKING_LEVELS[effort]}
-            }
+            "generationConfig": {"thinkingConfig": {"thinkingLevel": level}}
         })
-    elif effort == "minimal":
-        config_kwargs["thinking_config"] = types.ThinkingConfig(thinking_budget=0)
     else:
         from .utils import RouterError  # local import: utils imports this module
         raise RouterError(
@@ -645,6 +648,16 @@ def _build_generate_config(ai_model, kwargs: dict) -> tuple:
 
     if tool_config:
         config_kwargs["tool_config"] = tool_config
+
+    # timeout (seconds, validated by ask_ai) -> per-request HTTP timeout. The SDK
+    # takes whole milliseconds; never round a tiny positive value down to 0, and
+    # cap a huge one (about 24 days) so the conversion cannot overflow.
+    if kwargs.get("timeout") is not None:
+        http_kwargs = {"timeout": max(1, round(min(kwargs["timeout"] * 1000, 2**31 - 1)))}
+        raw_level = config_kwargs.get("http_options")
+        if raw_level is not None:
+            http_kwargs["extra_body"] = raw_level.extra_body
+        config_kwargs["http_options"] = types.HttpOptions(**http_kwargs)
 
     config = types.GenerateContentConfig(**config_kwargs)
     return config, tools
