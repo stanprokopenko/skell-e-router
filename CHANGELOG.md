@@ -1,5 +1,16 @@
 # Changelog
 
+## 3.57.3 - 2026-12-12
+
+`ask_ai(..., timeout=N)` works on Gemini for N under 10 seconds.
+
+- **Fixed:** since 3.57.2 every direct Gemini call with a timeout under 10 failed with `PROVIDER_ERROR`, category `invalid_request`. The google-genai SDK sends the timeout to Google as the request deadline, and Google answers 400 `Manually set deadline 3s is too short. Minimum allowed deadline is 10s.` For N under 10 the router now sends a 10 second deadline and leaves N to its own HTTP client, which gives up after N seconds. Timeouts of 10 and above go out as before.
+- **Changed:** a Gemini stream with a timeout ends with a timeout error once it has kept the caller waiting N seconds in total. The HTTP timeout only limits the gap between two chunks, so without this a stream with `timeout=1` ran until Google's 10 second deadline. Google already cut streams this way at 10 and above. Time the caller spends between chunks does not count.
+
+The router still tries a timed-out call three times, so a call that cannot finish takes 3N plus 6 seconds of waits to fail. A `max_attempts` option for `ask_ai` is the planned fix ([tasks](docs/TASKS.md)).
+
+Reproduced and verified with real calls to `gemini-3.5-flash-lite` on 2026-12-12. On 3.57.2, chat and stream calls with `timeout=2.5` and `timeout=9` failed in under a second, and `timeout=10` answered. On the fixed source, chat and stream answered at 2.5, 9, 10 and 30, and so did a 2.5 second call with a system message and `minimal` effort, the shape skell-e-web's routing classifier sends. A 1,500 word story as a stream stopped with a timeout after 1.08 seconds at `timeout=1` and 3.04 seconds at `timeout=3`; with no timeout it took 9.85 seconds. The same story without streaming at `timeout=1` failed as a timeout after 9.12 seconds, three attempts. One test sends a request through the installed google-genai (2.23.0) to a fake transport and checks the deadline header and the HTTP timeout, because the fix depends on the SDK keeping a deadline header it is given.
+
 ## 3.57.2 - 2026-12-12
 
 Three fixes reported from skell-e-web.

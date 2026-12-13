@@ -654,6 +654,12 @@ def _build_generate_config(ai_model, kwargs: dict) -> tuple:
     # cap a huge one (about 24 days) so the conversion cannot overflow.
     if kwargs.get("timeout") is not None:
         http_kwargs = {"timeout": max(1, round(min(kwargs["timeout"] * 1000, 2**31 - 1)))}
+        # The SDK also sends the timeout to Google as the request deadline
+        # (X-Server-Timeout), unless that header is already set. Google rejects
+        # a deadline under _MIN_SERVER_DEADLINE_S with a 400, so a shorter
+        # timeout sends the minimum and is enforced by the HTTP client alone.
+        if kwargs["timeout"] < _MIN_SERVER_DEADLINE_S:
+            http_kwargs["headers"] = {"X-Server-Timeout": str(_MIN_SERVER_DEADLINE_S)}
         raw_level = config_kwargs.get("http_options")
         if raw_level is not None:
             http_kwargs["extra_body"] = raw_level.extra_body
@@ -669,6 +675,15 @@ _CONFIG_ATTRS = ("max_output_tokens", "temperature", "top_p", "top_k",
 
 
 _MAX_ATTEMPTS = 3
+
+# Shortest request deadline Google accepts, in seconds. Below it the API answers
+# 400 "Manually set deadline 3s is too short. Minimum allowed deadline is 10s."
+# (live call, 2026-12-12).
+_MIN_SERVER_DEADLINE_S = 10
+
+
+class GeminiStreamTimeout(TimeoutError):
+    """A Gemini stream spent longer than the caller's timeout waiting for Google."""
 
 # Finish reasons where Gemini reports that its own output is unusable. Google's API
 # reference: MALFORMED_RESPONSE = "Finished due to malformed response.",
@@ -780,12 +795,44 @@ def _call_gemini_direct(model_name: str, contents: list, system_instruction: str
             discarded.append(response)
 
 
+def _limit_stream_wait(stream, seconds: float, clock=None):
+    """Yield stream chunks until the stream has kept the caller waiting ``seconds``.
+
+    The HTTP timeout only limits the gap between two chunks, so a stream that
+    keeps sending never trips it. Google's request deadline ends such a stream
+    after ``timeout`` seconds, but it cannot be set under
+    _MIN_SERVER_DEADLINE_S. This applies the same limit on the client. Only
+    time spent waiting for the next chunk counts, not time the caller spends
+    on a chunk it already has. Raises GeminiStreamTimeout and closes the stream.
+    """
+    clock = clock or time.monotonic
+    chunks = iter(stream)
+    waited = 0.0
+    try:
+        while True:
+            asked = clock()
+            try:
+                chunk = next(chunks)
+            except StopIteration:
+                return
+            waited += clock() - asked
+            if waited > seconds:
+                raise GeminiStreamTimeout(f"Gemini stream exceeded the {seconds:g} s timeout")
+            yield chunk
+    finally:
+        close = getattr(stream, "close", None)
+        if callable(close):
+            close()
+
+
 def _call_gemini_direct_stream(model_name: str, contents: list, system_instruction: str | None,
-                               config, tools, api_key: str):
+                               config, tools, api_key: str, timeout: float | None = None):
     """Call the Google genai SDK with streaming. Returns an iterator of chunks.
 
     Same retry logic as _call_gemini_direct (retry before first chunk), plus
-    _retry_malformed_stream for a malformed finish reason.
+    _retry_malformed_stream for a malformed finish reason. ``timeout`` (seconds)
+    limits how long each stream may keep the caller waiting in total; see
+    _limit_stream_wait.
     """
     if not GENAI_AVAILABLE:
         raise ImportError(
@@ -821,7 +868,8 @@ def _call_gemini_direct_stream(model_name: str, contents: list, system_instructi
     def open_stream():
         for attempt in range(1, _MAX_ATTEMPTS + 1):
             try:
-                return client.models.generate_content_stream(**call_kwargs)
+                stream = client.models.generate_content_stream(**call_kwargs)
+                return stream if timeout is None else _limit_stream_wait(stream, timeout)
             except Exception as e:
                 if _is_transient_error(e) and attempt < _MAX_ATTEMPTS:
                     wait_time = 2 ** attempt

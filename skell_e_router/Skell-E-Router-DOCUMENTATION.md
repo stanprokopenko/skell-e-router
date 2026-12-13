@@ -1357,9 +1357,13 @@ response = ask_ai("gemini-3.5-flash-lite", "Classify this message.", timeout=10)
 
 `ask_ai(..., timeout=N)` limits each HTTP attempt to N seconds on every provider. Use a finite positive number. `None` or leaving it out keeps the provider SDK's own limit. Any other value raises `INVALID_PARAM` before a request goes out. A call that runs out of time raises `RouterError` with `details["category"] == "timeout"`.
 
-The limit applies to one attempt, and the router retries a timeout like any other transient failure (see Retry Policy below). The Anthropic SDK also retries inside each attempt. With `timeout=0.05` on December 12, 2026, the whole call failed after 2.5 to 11 seconds depending on the provider. If you need a hard ceiling on the whole call, enforce it in your own code as well. On a stream the limit covers the wait for each chunk, so a stream that keeps sending can run longer than N.
+The limit applies to one attempt, and the router retries a timeout like any other transient failure (see Retry Policy below). The Anthropic SDK also retries inside each attempt. With `timeout=0.05` on December 12, 2026, the whole call failed after 2.5 to 11 seconds depending on the provider. If you need a hard ceiling on the whole call, enforce it in your own code as well.
 
-Before 3.57.2 `ask_ai` dropped `timeout` on every path.
+On a Gemini stream the limit covers the whole stream. Once the stream has kept you waiting N seconds in total, it ends with a timeout error. Time your code spends between chunks does not count. On other providers the limit covers the wait for each chunk, so a stream that keeps sending can run longer than N.
+
+Any positive N works on Gemini. Google rejects a request deadline under 10 seconds, so for a shorter timeout the router sends Google a 10 second deadline and its own HTTP client gives up after N. On December 12, 2026, a Gemini call that could not finish inside `timeout=1` failed after 9.1 seconds: three 1 second attempts plus waits of 2 and 4 seconds.
+
+Before 3.57.2 `ask_ai` dropped `timeout` on every path. On 3.57.2 a Gemini call with a timeout under 10 failed with a 400; 3.57.3 fixed it.
 
 ## Retry Policy
 

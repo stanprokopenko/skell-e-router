@@ -3,7 +3,8 @@
 ## ask_ai timeout, Gemini minimal effort and Jev image cost, 2026-12-12
 
 - [x] Released 3.57.2: `ask_ai(timeout=N)` reaches every provider path, `reasoning_effort="minimal"` works on `gemini-3.5-flash-lite`, and `classify()` reports cost for image calls. Each was reproduced with a real call first and verified with real calls after ([changelog](../CHANGELOG.md)).
-- [ ] `ask_ai` has no `max_attempts`, so a timeout is retried up to three times and a 10 second limit on Claude can take far longer to fail, because the Anthropic SDK also retries inside each attempt. `get_embedding` and `classify` already take `max_attempts`. Add it to `ask_ai` when a caller needs a hard ceiling on the whole call.
+- [x] Released 3.57.3: a timeout under 10 seconds works on direct Gemini calls. 3.57.2 sent it to Google as the request deadline and Google rejects any deadline under 10 seconds, which broke skell-e-web's 2.5 second routing classifier. Gemini streams with a timeout now also stop after N seconds of waiting in total.
+- [ ] `ask_ai` has no `max_attempts`, so a timeout is retried up to three times. Measured on Gemini on 2026-12-12: a call that cannot finish inside `timeout=1` takes 9.1 seconds to fail (three attempts plus waits of 2 and 4 seconds), so skell-e-web's 2.5 second classifier call can run 13.5 seconds after its caller gave up. A 10 second limit on Claude can take far longer, because the Anthropic SDK also retries inside each attempt. `get_embedding` and `classify` already take `max_attempts`. Add it to `ask_ai` on every provider path; skell-e-web's routing classifier is the caller that needs it.
 - [ ] skell-e-web still sends no `reasoning_effort` to `gemini-3.5-flash-lite` in `backend/rag/routing.py` as a workaround. It can send `minimal` once it installs 3.57.2.
 
 ## GPT-6.3 Astra and GPT-6.2 Astra, 2026-12-11

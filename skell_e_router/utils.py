@@ -1304,6 +1304,7 @@ def _ask_ai_direct_gemini(ai_model: AIModel, messages: list[dict], api_key: str 
                 config=gen_config,
                 tools=tools,
                 api_key=api_key,
+                timeout=kwargs.get("timeout"),
             )
             return safe_iterator(stream_result, RouterError, details={
                 "provider": ai_model.provider, "model": ai_model.name, "direct_sdk": True})
