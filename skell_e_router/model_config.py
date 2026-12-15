@@ -2,7 +2,7 @@
 #--------------------
 
 class AIModel:
-    def __init__(self, name: str, provider: str, supports_thinking: bool, supported_params: set[str], accepted_reasoning_efforts: set[str] | None = None, accepted_tool_choices: set[str] | None = None, use_direct_sdk: bool = False, api_base: str | None = None, pricing: dict | None = None, extra_body: dict | None = None, use_responses_api: bool = False, authoritative_pricing: bool = False, max_output_tokens: int | None = None):
+    def __init__(self, name: str, provider: str, supports_thinking: bool, supported_params: set[str], accepted_reasoning_efforts: set[str] | None = None, accepted_tool_choices: set[str] | None = None, use_direct_sdk: bool = False, api_base: str | None = None, pricing: dict | None = None, extra_body: dict | None = None, use_responses_api: bool = False, authoritative_pricing: bool = False, max_output_tokens: int | None = None, supports_audio_input: bool = False):
         self.name = name  # Full model name used by LiteLLM
         self.provider = provider # e.g., "gemini", "openai", "anthropic"
         self.supports_thinking = supports_thinking # True if model supports 'thinking' or 'reasoning_effort'
@@ -32,6 +32,9 @@ class AIModel:
         # caller passes none, so a model is never capped below what it can
         # actually write. None keeps the old 4096 fallback (retired models).
         self.max_output_tokens = max_output_tokens
+        # Enforced for OpenAI models only: ask_ai refuses audio before sending
+        # unless this is True. Other providers decide for themselves.
+        self.supports_audio_input = supports_audio_input
 
     @property
     def is_gemini(self) -> bool:
@@ -83,6 +86,7 @@ MODEL_CONFIG = {
     # 1,050,000 context (922,000 max input), 128,000 max output; efforts low/medium/high/xhigh/max.
     # Above 272K input tokens OpenAI bills 2x input/cache and 1.5x output.
     # No Pro mode or Ultrafast tier. Tools go through Responses, like every Astra before it.
+    # Audio input works on Responses only, billed as input at 1,200 tokens per minute of audio.
     # https://developers.openai.com/api/docs/models/gpt-6.3-astra
     "gpt-6.3-astra": AIModel(
         name="openai/gpt-6.3-astra",
@@ -96,6 +100,7 @@ MODEL_CONFIG = {
         use_responses_api=True,
         authoritative_pricing=True,
         max_output_tokens=128_000,
+        supports_audio_input=True,
     ),
     # GPT-6.2 Astra launched November 17, 2026. Same limits, efforts and prices as GPT-6.3 Astra;
     # effort none is rejected and tool calling requires Responses.

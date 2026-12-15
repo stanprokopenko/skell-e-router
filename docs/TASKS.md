@@ -28,6 +28,13 @@
 - [ ] The benchmark's Kimi K3.1 Pro low and high rows all ran at max because of the dropped effort. Rerun is listed in the benchmark repo's `docs/TASKS.md`.
 - [ ] Solar Sailer and the shared default Python on Stan's PC still carry older router builds, so they keep the dropped-effort bug for Kimi and Muse Spark until they move to 3.55.0.
 
+## Audio to OpenAI sent as text, 2026-12-15
+
+- [x] Released 3.59.0: audio reaches `gpt-6.3-astra` as audio, other OpenAI models refuse it before sending, and three pre-send checks stop a clip or an unknown content part going out as text. Found by Solar Sailer's rough-cut work: two calls billed $16.76 (`solar-sailer/.agent-scratch/2026-12-15-roughcut-clean-cuts/api-test/results.json`). Real-call evidence: `.agent-scratch/2026-12-15-openai-audio/`.
+- [x] Same release: on LiteLLM 1.100.1 the router missed calls LiteLLM moves to Responses by itself, so they went out without `store: false` and without reasoning replay. Cause was an import of `peek_reasoning_summary_aliases` from a module that lacks it in that release. This was 16 of the long-failing Responses tests.
+- [ ] Solar Sailer and the shared default Python on Stan's PC still run `3.58.0+solar1`. Until they move to 3.59.0, audio to `gpt-6.3-astra` there still goes out as text and bills as text.
+- [ ] Only `wav` has been sent to OpenAI in a real call. `mp3`, `ogg`, `m4a` and `webm` follow OpenAI's audio guide and are unverified.
+
 ## Video input and dropped file parts, 2026-11-25
 
 - [x] Released 3.54.0: `files=[GeminiFileRef]` reaches Gemini on the direct SDK path (it was dropped with no error), `ask_ai` takes `video=`, unconvertible content parts raise on the direct Gemini and Anthropic paths, list-form system messages are no longer ignored there, and `upload_file()` waits for Gemini to finish processing. Found by Solar Sailer's take-picking prototype (`solar-sailer/docs/take-picking-audio-video-prototype-2026-11-25.md`, "Video path"). Real-call evidence: `.agent-scratch/2026-11-25-video-file-parts/`.
@@ -39,7 +46,7 @@
 
 - [x] Released 3.53.0: `classify()` accepts `jev-1.14.0`. `jev` stays pinned to `jev-1.13.0` and `jev-latest` is unchanged. Unblocks Solar Sailer's Jev pin in Face tracking and Motion Action.
 - [ ] Solar Sailer: point `sources.json` at the 3.53.0 commit, regenerate both Python locks (`editor/server/locked-wheels/README.md`), then pin `jev-1.14.0`. Its installer build refuses to start until the locks catch up with this repo's `main`. Owned by a solar-sailer lead.
-- [ ] 19 tests fail on `main` under the shared default Python on Stan's PC (LiteLLM 1.100.1, openai 2.54.0), the same set at `1fabf39` and at 3.53.0, so not caused by either release. 18 are OpenAI Responses route tests in `test_responses_storage.py`, `test_reasoning_state.py`, `test_output_limits.py`, `test_audit_fixes.py` and `test_audit_review.py` (15 are `KeyError: 'store'`, 3 reach the network and fail on auth or availability). The other is the root `test_grounding.py`, a live script pytest collects. Cause not investigated; the suite needs its own locked test environment or the tests need to follow current LiteLLM.
+- [ ] 3 tests fail on `main` under the shared default Python on Stan's PC (LiteLLM 1.100.1, openai 2.54.0). Two are `test_output_limits.py::test_luna_limit_reaches_chat_http[True-*]`: a streaming chat call for `gpt-5.6-luna` reaches for the network through `requests` on this LiteLLM, cause not investigated. The third is the root `test_grounding.py`, a live script pytest collects. 3.59.0 fixed the other 16, see below.
 
 ## Gemini 4 Neon, 2026-11-18
 

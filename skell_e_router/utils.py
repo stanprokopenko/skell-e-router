@@ -1033,6 +1033,30 @@ def _handle_model_specific_params(ai_model: AIModel, kwargs: dict):
 # MAIN CALL FUNCTIONS
 #--------------------
 
+def _check_openai_audio(ai_model: AIModel, model_alias: str, messages: list[dict]) -> None:
+    """Refuse audio an OpenAI model cannot hear or OpenAI would reject for size.
+
+    Runs before any request, so a refused call costs nothing.
+    """
+    if not ai_model.is_openai:
+        return
+    from .openai_responses import audio_parts, check_audio_size
+    parts = audio_parts(messages)
+    if not parts:
+        return
+    if not ai_model.supports_audio_input:
+        # The registry also keys each model by its full provider/name.
+        capable = sorted(alias for alias, model in MODEL_CONFIG.items()
+                         if model.is_openai and model.supports_audio_input and "/" not in alias)
+        raise RouterError(
+            code="UNSUPPORTED_MODALITY",
+            message=(f"{model_alias} cannot take audio input. OpenAI models that can: "
+                     f"{', '.join(capable)}. Gemini models take audio too."),
+            details={"model": model_alias, "audio_models": capable},
+        )
+    check_audio_size(parts)
+
+
 def _uses_responses_bridge(model_name: str, kwargs: dict) -> bool:
     """Use LiteLLM's route decision, since Responses choices are output parts.
 
@@ -1050,12 +1074,30 @@ def _uses_responses_bridge(model_name: str, kwargs: dict) -> bool:
         }
         # Newer LiteLLM also routes reasoning summaries without tools to Responses.
         if "reasoning_summary" in inspect.signature(responses_api_bridge_check).parameters:
-            from litellm.litellm_core_utils.model_param_helper import peek_reasoning_summary_aliases
-            bridge_kwargs["reasoning_summary"] = peek_reasoning_summary_aliases(kwargs)
+            bridge_kwargs["reasoning_summary"] = _reasoning_summary_alias(kwargs)
         info, _ = responses_api_bridge_check(**bridge_kwargs)
         return explicit or info.get("mode") == "responses"
-    except Exception:
+    except Exception as exc:
+        # A wrong False here sends the call through LiteLLM's own bridge, which
+        # stores the response at OpenAI and skips the router's content checks.
+        logging.getLogger(__name__).warning(
+            "Could not ask LiteLLM whether %s uses the Responses API (%s).",
+            model_name, type(exc).__name__)
         return explicit
+
+
+def _reasoning_summary_alias(kwargs: dict):
+    """The reasoning summary a caller asked for: top level first, then extra_body.
+
+    Same lookup as LiteLLM's ``peek_reasoning_summary_aliases``, which has moved
+    between modules across releases.
+    """
+    for source in (kwargs, kwargs.get("extra_body")):
+        if isinstance(source, dict):
+            for key in ("reasoningSummary", "reasoning_summary"):
+                if key in source:
+                    return source[key]
+    return None
 
 
 REASONING_ENCRYPTED_INCLUDE = "reasoning.encrypted_content"
@@ -1542,6 +1584,7 @@ def ask_ai(model_alias: str, user_input: str | list[dict], system_message: str =
                      "cannot read video or Gemini Files API uploads through the router."),
         )
     messages = _construct_messages(user_input, system_message, images=images, audio=audio, files=files, video=video)
+    _check_openai_audio(ai_model, model_alias, messages)
 
     # Resolve API key from config (None falls back to litellm env var lookup)
     api_key = _resolve_api_key(ai_model, config)
@@ -1611,6 +1654,9 @@ def ask_ai(model_alias: str, user_input: str | list[dict], system_message: str =
             return _build_ai_response(response, request_duration_s, total_duration_s, ai_model=ai_model)
         return content
 
+    except RouterError as e:
+        # Raised by the router before sending; its message is ours, not the provider's.
+        error = e
     except Exception as e:
         error = provider_error(e, RouterError, details={"provider": ai_model.provider, "model": ai_model.name})
     if verbosity != "none":

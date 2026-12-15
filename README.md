@@ -95,11 +95,13 @@ response = ask_ai(
 )
 ```
 
-Supported on Gemini 2.5+/3.x and OpenAI GPT-4o audio models. Anthropic models raise `RouterError("UNSUPPORTED_MODALITY")`.
+Supported on Gemini 2.5+/3.x and on `gpt-6.3-astra`. Every other OpenAI model and every Anthropic model raises `RouterError("UNSUPPORTED_MODALITY")` before a request is sent.
 
-**Format support**: `mp3` and `wav` work everywhere. `flac`, `ogg`, `m4a/mp4`, and `webm` are Gemini-only — OpenAI's `input_audio` spec accepts only `mp3` and `wav`, so passing other formats to a GPT-4o audio model returns a 400 from the provider.
+**Format support**: `mp3`, `wav`, `ogg`, `m4a/mp4` and `webm` work on both. `flac` is Gemini-only and raises `INVALID_INPUT` on OpenAI.
 
-For audio files larger than ~20 MB, use `upload_file()` and pass via `files=[ref]` instead.
+**Cost on OpenAI**: about 1,200 input tokens per minute of audio. A six-second WAV was 159 input tokens, $0.0019, on 2026-12-15.
+
+**Size**: OpenAI takes up to 50 MiB per inline clip after base64 encoding, 64 MiB of decoded audio per request and 20 minutes per recording. The router raises `INVALID_INPUT` above the byte limits without sending. On Gemini, for files larger than ~20 MB use `upload_file()` and pass via `files=[ref]`.
 
 ### Video Input
 

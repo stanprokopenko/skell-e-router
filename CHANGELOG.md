@@ -1,5 +1,20 @@
 # Changelog
 
+## 3.59.0 - 2026-12-15
+
+Audio reaches OpenAI as audio, and the router refuses to send it any other way.
+
+- **Fixed:** `ask_ai("gpt-6.3-astra", ..., audio=[...])` sent the clip as text. LiteLLM's chat-to-Responses conversion does not know the `input_audio` part, so it wrote the whole part into a text part, base64 included. A six-second, 576 KB WAV went out as 517,268 input tokens and billed $8.28, and the model answered that it heard nothing. The router now converts the part itself to the shape the Responses API takes, `{"type": "input_audio", "audio_url": "data:audio/wav;base64,..."}`. The same clip is now 159 input tokens and $0.0019, and the model transcribes it.
+- **Changed:** audio to any OpenAI model other than `gpt-6.3-astra` raises `UNSUPPORTED_MODALITY` before a request is sent, whether it comes from `audio=` or from an `input_audio` part in list-form messages. `details["audio_models"]` lists the models that take it. Until now those calls went to OpenAI and came back as a provider error, or went out as text. The registry marks capable models with `AIModel(supports_audio_input=True)`.
+- **Changed:** on OpenAI, `mp3`, `wav`, `ogg`, `m4a/mp4` and `webm` are accepted. `flac` and a web link in `audio_url` raise `INVALID_INPUT` before a request.
+- **New:** three checks run before an OpenAI Responses request leaves, each raising `INVALID_INPUT` without sending. Inline audio over OpenAI's limits (50 MiB per clip after base64, 64 MiB decoded per request). A content part type the conversion does not know and would write out as text, named in `details["part_type"]`. And a built request whose audio parts do not match the audio parts in the messages, which catches a future LiteLLM change that bypasses the router's conversion.
+- **Fixed:** errors the router raises while building an OpenAI request keep their own code. They used to come back as `PROVIDER_ERROR`.
+- **Fixed:** on LiteLLM 1.100.1 the router failed to recognise OpenAI calls that LiteLLM moves to the Responses API by itself, such as `gpt-5.6-sol` with tools plus `reasoning_effort`, or any call with a reasoning summary. It imported a LiteLLM helper from a module that does not have it in that release, and a blanket `except` hid the error. Those calls went out without `store: false`, so OpenAI kept them for 30 days, and without reasoning replay between turns. Models registered with `use_responses_api=True` were not affected. The lookup now lives in the router, and a failed route check logs a warning. This has been wrong on that LiteLLM since 3.44.4.
+
+Verified without network calls: 77 new tests in `tests/test_openai_audio.py` capture the outgoing request and cover the conversion, every OpenAI alias refusing audio with zero requests sent, the size limits, unknown parts, and the pre-send check with the router's conversion switched off. 16 of the 18 OpenAI Responses tests that failed on LiteLLM 1.100.1 now pass. The 2 left are `test_luna_limit_reaches_chat_http[True-*]`, a streaming chat test that reaches for the network on this LiteLLM, not caused by this release ([tasks](docs/TASKS.md)).
+
+Verified with one real call on 2026-12-15: the six-second WAV from the bug report, on `gpt-6.3-astra` with `reasoning_effort="low"`. 159 input tokens, 15 output tokens, $0.0019, 2.7 seconds, answer "Okay, and then there's two hands going on here." Evidence: `.agent-scratch/2026-12-15-openai-audio/live-audio-result.json`. Only `wav` was sent for real; the other formats follow OpenAI's audio guide.
+
 ## 3.58.0 - 2026-12-12
 
 A retry limit for `ask_ai`.
