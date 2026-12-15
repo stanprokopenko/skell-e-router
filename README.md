@@ -95,7 +95,9 @@ response = ask_ai(
 )
 ```
 
-Supported on Gemini 2.5+/3.x and on `gpt-6.3-astra`. Every other OpenAI model and every Anthropic model raises `RouterError("UNSUPPORTED_MODALITY")` before a request is sent.
+Use 3.59.1 or later for OpenAI audio. Pass clips in `audio=` or as `input_audio` parts in a message's content list. A single object in place of that list could send audio as text in 3.59.0.
+
+Gemini 2.5+/3.x and `gpt-6.3-astra` accept audio. For every other OpenAI model and every Anthropic model, the router raises `RouterError("UNSUPPORTED_MODALITY")` before sending.
 
 **Format support**: `mp3`, `wav`, `ogg`, `m4a/mp4` and `webm` work on both. `flac` is Gemini-only and raises `INVALID_INPUT` on OpenAI.
 

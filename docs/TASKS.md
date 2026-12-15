@@ -17,7 +17,7 @@
 - [x] Benchmarked both at pinned low and high in the benchmark repo, two passes of the 64-prompt set: 6.3 high scores 93.03% (rank 7 of 139, behind only the six Claude Fable rows), 6.3 low 92.56%, 6.2 high 92.69%, 6.2 low 92.09%, against 91.53% for `gpt-6-astra` at default effort. 6.3 led 6.2 by 0.3 to 0.7 points in both passes, about the size of the run-to-run movement ([results](../../benchmark/docs/gpt-6-3-astra-benchmark-results.md)).
 - [ ] The shared default Python on Stan's PC has router `3.54.0+solar1` in its user site, a Solar Sailer build, so the two new aliases do not resolve there. It was left alone. Anything that runs on that Python needs 3.56.0 before it can call them.
 - [ ] OpenAI's beta persistent reasoning for GPT-6.3 Astra (`reasoning.experimental.persistent.deadline`, plus the hosted `clock` tool, Responses only) is not wired. Add it only when a caller needs it.
-- [ ] On the shared default Python on Stan's PC (LiteLLM 1.100.1), 18 tests fail on main before and after 3.56.0: the same set on an untouched checkout of `2094591` (1,484 passed) and on the 3.56.0 tree (1,508 passed). They cover `gpt-5.6` chat and tools-plus-effort paths, `test_responses_storage.py` summary and stream routes, and `test_luna_limit_reaches_chat_http` with `stream=True`. The Luna pair fails because LiteLLM's streaming path asks tiktoken for an encoding file that is not cached and the test blocks the download; the other 16 have no diagnosis yet. No GPT-6 Astra test is among them.
+- [x] All 18 failures seen on 3.56.0 passed during the 3.59.1 review on LiteLLM 1.100.1. The 3.59.0 bridge fix resolved 16. Preloading the tokenizer resolved the two Luna streaming tests.
 
 ## Muse Ember 1.1 and dropped reasoning effort, 2026-12-09
 
@@ -32,7 +32,8 @@
 
 - [x] Released 3.59.0: audio reaches `gpt-6.3-astra` as audio, other OpenAI models refuse it before sending, and three pre-send checks stop a clip or an unknown content part going out as text. Found by Solar Sailer's rough-cut work: two calls billed $16.76 (`solar-sailer/.agent-scratch/2026-12-15-roughcut-clean-cuts/api-test/results.json`). Real-call evidence: `.agent-scratch/2026-12-15-openai-audio/`.
 - [x] Same release: on LiteLLM 1.100.1 the router missed calls LiteLLM moves to Responses by itself, so they went out without `store: false` and without reasoning replay. Cause was an import of `peek_reasoning_summary_aliases` from a module that lacks it in that release. This was 16 of the long-failing Responses tests.
-- [ ] Solar Sailer and the shared default Python on Stan's PC still run `3.58.0+solar1`. Until they move to 3.59.0, audio to `gpt-6.3-astra` there still goes out as text and bills as text.
+- [x] Reviewed 3.59.0 and fixed remaining audio and routing gaps in 3.59.1. The review reproduced a malformed audio object sent as text and audio overrides that bypassed validation. See the [changelog](../CHANGELOG.md).
+- [ ] Pin Solar Sailer and the shared default Python to 3.59.1 or later before using OpenAI audio. The previous `3.58.0+solar1` build sends the recording as text.
 - [ ] Only `wav` has been sent to OpenAI in a real call. `mp3`, `ogg`, `m4a` and `webm` follow OpenAI's audio guide and are unverified.
 
 ## Video input and dropped file parts, 2026-11-25
@@ -46,7 +47,7 @@
 
 - [x] Released 3.53.0: `classify()` accepts `jev-1.14.0`. `jev` stays pinned to `jev-1.13.0` and `jev-latest` is unchanged. Unblocks Solar Sailer's Jev pin in Face tracking and Motion Action.
 - [ ] Solar Sailer: point `sources.json` at the 3.53.0 commit, regenerate both Python locks (`editor/server/locked-wheels/README.md`), then pin `jev-1.14.0`. Its installer build refuses to start until the locks catch up with this repo's `main`. Owned by a solar-sailer lead.
-- [ ] 3 tests fail on `main` under the shared default Python on Stan's PC (LiteLLM 1.100.1, openai 2.54.0). Two are `test_output_limits.py::test_luna_limit_reaches_chat_http[True-*]`: a streaming chat call for `gpt-5.6-luna` reaches for the network through `requests` on this LiteLLM, cause not investigated. The third is the root `test_grounding.py`, a live script pytest collects. 3.59.0 fixed the other 16, see below.
+- [ ] Two Luna streaming tests need the `o200k_base` tokenizer on LiteLLM 1.100.1. Preloading it before the tests block network access makes both pass. The root `test_grounding.py` is a live script. Run the offline suite under `tests/`.
 
 ## Gemini 4 Neon, 2026-11-18
 

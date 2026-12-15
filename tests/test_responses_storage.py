@@ -9,13 +9,45 @@ import pytest
 from litellm.main import responses_api_bridge_check
 
 from skell_e_router import ask_ai
-from tests.test_audit_fixes import _DUMMY_KEYS, captured_bodies
+from tests.test_audit_fixes import _DUMMY_KEYS, _LOOKUP_TOOL, captured_bodies
 
 
 summary_routes = pytest.mark.skipif(
     "reasoning_summary" not in inspect.signature(responses_api_bridge_check).parameters,
     reason="This LiteLLM version does not bridge reasoning summary aliases",
 )
+
+
+@summary_routes
+@pytest.mark.parametrize("effort", ["low", "xhigh"])
+@pytest.mark.parametrize("top_level", [True, False])
+def test_summary_survives_param_filter_and_chat_workaround(captured_bodies, effort, top_level):
+    options = {"reasoning_summary": "auto"}
+    if not top_level:
+        options = {"extra_body": options}
+    ask_ai("gpt-5.6-sol", "hi", config=_DUMMY_KEYS, reasoning_effort=effort, **options)
+    [(path, body)] = captured_bodies
+    assert path.endswith("/responses")
+    assert body["reasoning"] == {"effort": effort, "summary": "auto"}
+    assert body["store"] is False
+
+
+def test_null_store_is_not_an_opt_in(captured_bodies):
+    ask_ai("gpt-6.3-astra", "hi", config=_DUMMY_KEYS, extra_body={"store": None})
+    [(_, body)] = captured_bodies
+    assert body["store"] is False
+
+
+def test_tools_with_xhigh_preserve_limit_and_storage(captured_stream_bodies):
+    assert ask_ai("gpt-5.6-sol", "hi", config=_DUMMY_KEYS, tools=_LOOKUP_TOOL,
+                  max_tokens=128, reasoning_effort="xhigh", stream=True, max_attempts=1) == "OK"
+    [(path, body)] = captured_stream_bodies
+    assert path.endswith("/responses")
+    assert body["store"] is False
+    assert body["reasoning"]["effort"] == "xhigh"
+    assert body["tools"][0]["name"] == "lookup"
+    assert body["max_output_tokens"] == 128
+    assert "reasoning.encrypted_content" in body["include"]
 
 
 @summary_routes

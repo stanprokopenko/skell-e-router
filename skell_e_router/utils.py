@@ -146,6 +146,12 @@ _AUDIO_MIME_TO_FORMAT = {
     "audio/webm": "webm",
 }
 
+# System MIME tables often label audio-only containers as video, or omit them.
+_AUDIO_FILE_MIMES = {
+    ".mp4": "audio/mp4", ".m4a": "audio/mp4", ".webm": "audio/webm",
+    ".wav": "audio/wav", ".mp3": "audio/mpeg", ".ogg": "audio/ogg", ".flac": "audio/flac",
+}
+
 
 def _encode_audio(source: str) -> dict:
     """Convert an audio source to an OpenAI chat-completion `input_audio` content part.
@@ -171,11 +177,13 @@ def _encode_audio(source: str) -> dict:
     if source.startswith("data:"):
         try:
             header, b64_data = source.split(",", 1)
+            if not header.lower().endswith(";base64"):
+                raise ValueError("Missing base64 encoding")
             mime = header.removeprefix("data:").split(";", 1)[0]
         except ValueError as e:
             raise RouterError(
                 code="INVALID_INPUT",
-                message=f"Malformed audio data URI: {source[:60]}...",
+                message="Expected a base64 audio data URI.",
             ) from e
     else:
         if not os.path.isfile(source):
@@ -183,7 +191,9 @@ def _encode_audio(source: str) -> dict:
                 code="INVALID_INPUT",
                 message=f"Audio file not found: {source}",
             )
-        mime, _ = mimetypes.guess_type(source)
+        mime = _AUDIO_FILE_MIMES.get(os.path.splitext(source)[1].lower())
+        if mime is None:
+            mime, _ = mimetypes.guess_type(source)
         if mime is None:
             raise RouterError(
                 code="INVALID_INPUT",
@@ -916,14 +926,6 @@ def _handle_model_specific_params(ai_model: AIModel, kwargs: dict):
         if "reasoning_effort" not in existing:
             kwargs["allowed_openai_params"] = list(existing) + ["reasoning_effort"]
 
-    # LiteLLM before 1.83 rejects reasoning_effort "xhigh" for OpenAI chat models outside
-    # its registry (UnsupportedParamsError) even though the API accepts it, and the
-    # whitelist above does not bypass that value check. extra_body reaches the wire
-    # untouched, so send xhigh that way on the plain chat path (the Responses bridge is fine).
-    if (ai_model.is_openai and ai_model.name.startswith("openai/") and not ai_model.use_responses_api
-            and kwargs.get("reasoning_effort") == "xhigh"):
-        kwargs["extra_body"] = {**(kwargs.get("extra_body") or {}), "reasoning_effort": kwargs.pop("reasoning_effort")}
-
     # Meta and Moonshot ride LiteLLM's generic "openai/" provider with a custom api_base.
     # LiteLLM has no entry for their models, so drop_params strips reasoning_effort from
     # the request without an error (seen on LiteLLM 1.81.8 and 1.100.1) and the provider
@@ -1015,33 +1017,64 @@ def _handle_model_specific_params(ai_model: AIModel, kwargs: dict):
     # way to hand the model its reasoning back on the next turn (it rides on
     # AIResponse.reasoning_state). A caller's own include list is kept and
     # extended.
-    if (ai_model.is_openai and ai_model.name.startswith("openai/")
-            and (ai_model.use_responses_api or _uses_responses_bridge(ai_model.name, final_kwargs))):
+    if not (ai_model.is_openai and ai_model.name.startswith("openai/")):
+        return final_kwargs
+
+    # Summary aliases influence routing but aren't Chat Completions parameters.
+    summary = _reasoning_summary_alias(kwargs)
+    if summary is not None:
+        final_kwargs["reasoning_summary"] = summary
+    if ai_model.use_responses_api or _uses_responses_bridge(ai_model.name, final_kwargs):
         final_kwargs.pop("store", None)
         final_kwargs.pop("include", None)
         caller_store = kwargs.get("store")
         extra_body = dict(final_kwargs.get("extra_body") or {})
-        extra_body.setdefault("store", False if caller_store is None else caller_store)
+        if extra_body.get("store") is None:
+            extra_body["store"] = False if caller_store is None else caller_store
         include = []
         for value in (kwargs.get("include") or [], extra_body.get("include") or [], [REASONING_ENCRYPTED_INCLUDE]):
             include.extend(v for v in value if v not in include)
         extra_body["include"] = include
         final_kwargs["extra_body"] = extra_body
+    else:
+        final_kwargs.pop("reasoning_summary", None)
+        # Older LiteLLM rejects xhigh on chat. Move it only after deciding the
+        # route, since hiding the effort also hides summary-only Responses calls.
+        if final_kwargs.get("reasoning_effort") == "xhigh":
+            final_kwargs["extra_body"] = {**(final_kwargs.get("extra_body") or {}),
+                                          "reasoning_effort": final_kwargs.pop("reasoning_effort")}
     return final_kwargs
 
 
 # MAIN CALL FUNCTIONS
 #--------------------
 
-def _check_openai_audio(ai_model: AIModel, model_alias: str, messages: list[dict]) -> None:
+def audio_parts(value) -> list[dict]:
+    """Find audio before importing LiteLLM's optional Responses bridge."""
+    if isinstance(value, dict):
+        if value.get("type") == "input_audio":
+            return [value]
+        value = tuple(value.values())
+    if isinstance(value, (list, tuple)):
+        return [part for item in value for part in audio_parts(item)]
+    return []
+
+
+def _check_openai_audio(ai_model: AIModel, model_alias: str, messages: list[dict], extra_body=None) -> None:
     """Refuse audio an OpenAI model cannot hear or OpenAI would reject for size.
 
     Runs before any request, so a refused call costs nothing.
     """
     if not ai_model.is_openai:
         return
-    from .openai_responses import audio_parts, check_audio_size
     parts = audio_parts(messages)
+    if isinstance(extra_body, dict):
+        for key in ("messages", "input"):
+            if key in extra_body and (parts or audio_parts(extra_body[key])):
+                raise RouterError(
+                    code="INVALID_INPUT",
+                    message="Pass audio in user_input or audio=, without overriding messages or input in extra_body.",
+                )
     if not parts:
         return
     if not ai_model.supports_audio_input:
@@ -1054,6 +1087,7 @@ def _check_openai_audio(ai_model: AIModel, model_alias: str, messages: list[dict
                      f"{', '.join(capable)}. Gemini models take audio too."),
             details={"model": model_alias, "audio_models": capable},
         )
+    from .openai_responses import check_audio_size
     check_audio_size(parts)
 
 
@@ -1584,7 +1618,7 @@ def ask_ai(model_alias: str, user_input: str | list[dict], system_message: str =
                      "cannot read video or Gemini Files API uploads through the router."),
         )
     messages = _construct_messages(user_input, system_message, images=images, audio=audio, files=files, video=video)
-    _check_openai_audio(ai_model, model_alias, messages)
+    _check_openai_audio(ai_model, model_alias, messages, kwargs.get("extra_body"))
 
     # Resolve API key from config (None falls back to litellm env var lookup)
     api_key = _resolve_api_key(ai_model, config)
@@ -1599,6 +1633,10 @@ def ask_ai(model_alias: str, user_input: str | list[dict], system_message: str =
     if use_direct and ai_model.is_anthropic:
         return _ask_ai_direct_anthropic(ai_model, messages, api_key, verbosity, rich_response, config, kwargs,
                                         enable_caching=enable_caching, max_attempts=max_attempts)
+
+    if ai_model.is_anthropic and audio_parts(messages):
+        # LiteLLM silently drops audio when converting a Claude request.
+        raise RouterError(code="UNSUPPORTED_MODALITY", message="Anthropic models do not support audio inputs.")
 
     # Anthropic prompt caching is opt-in (unlike OpenAI/Gemini/xAI, which cache
     # automatically). enable_caching only affects Anthropic models; it is a

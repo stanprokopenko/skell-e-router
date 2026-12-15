@@ -26,6 +26,7 @@ from skell_e_router.openai_responses import (
 )
 from skell_e_router.utils import RouterError, _check_openai_audio
 from tests.test_audit_fixes import _DUMMY_KEYS, captured_bodies  # noqa: F401  (fixture)
+from tests.test_responses_storage import captured_stream_bodies  # noqa: F401
 
 
 AUDIO_MODEL = "gpt-6.3-astra"
@@ -161,6 +162,15 @@ def test_ask_ai_sends_data_uri_audio_as_audio(captured_bodies):
     _assert_one_audio_request(captured_bodies, WAV_URI)
 
 
+def test_streaming_audio_and_file_keep_order(captured_stream_bodies):
+    file = {"type": "input_audio", "file_id": "file-abc"}
+    messages = [{"role": "user", "content": [chat_audio(), file]}]
+    assert ask_ai(AUDIO_MODEL, messages, stream=True, config=_DUMMY_KEYS) == "OK"
+    body = _assert_one_audio_request(captured_stream_bodies, WAV_URI)
+    assert user_content(body)[1] == file
+    assert body["store"] is False
+
+
 def test_ask_ai_sends_wav_file_as_audio_not_text(captured_bodies, tmp_path):
     raw = b"RIFF" + os.urandom(300_000)
     clip = tmp_path / "clip.wav"
@@ -183,6 +193,58 @@ def test_ask_ai_list_input_with_embedded_audio_part(captured_bodies):
 def test_ask_ai_refuses_flac_for_openai_before_sending(captured_bodies):
     flac_uri = f"data:audio/flac;base64,{B64}"
     assert_raises_code("INVALID_INPUT", ask_ai, AUDIO_MODEL, "hi", audio=[flac_uri], config=_DUMMY_KEYS)
+    assert captured_bodies == []
+
+
+@pytest.mark.parametrize("extension,mime", [("mp4", "mp4"), ("m4a", "mp4"), ("WEBM", "webm")])
+def test_local_audio_containers_use_audio_mime(captured_bodies, tmp_path, extension, mime):
+    clip = tmp_path / f"sound.{extension}"
+    clip.write_bytes(b"ABC")
+    ask_ai(AUDIO_MODEL, "hi", audio=[str(clip)], config=_DUMMY_KEYS)
+    _assert_one_audio_request(captured_bodies, f"data:audio/{mime};base64,QUJD")
+
+
+@pytest.mark.parametrize("part", [
+    {"audio_url": "data:audio/flac;base64,QUJD"},
+    {"audio_url": "data:audio/wav,QUJD"},
+    {"audio_url": "data:audio/wav;base64,"},
+    {"audio_url": "data:audio/wav;base64,!!!!"},
+    {"audio_url": "https://example.org/clip.wav"},
+    {"audio_url": WAV_URI, "file_id": "file-1"},
+    {"file_id": " "}, {"file_id": None},
+    {"input_audio": {"format": [], "data": B64}},
+    {"input_audio": {"format": "wav", "data": "!!!!"}},
+])
+def test_invalid_message_audio_stops_before_http(captured_bodies, part):
+    messages = [{"role": "user", "content": [{"type": "input_audio", **part}]}]
+    assert_raises_code("INVALID_INPUT", ask_ai, AUDIO_MODEL, messages, config=_DUMMY_KEYS, stream=True)
+    assert captured_bodies == []
+
+
+@pytest.mark.parametrize("role", ["user", "tool"])
+@pytest.mark.parametrize("content", [
+    {"type": "audio", "data": B64},
+    [{"type": [], "data": B64}],
+])
+def test_malformed_content_is_never_stringified(captured_bodies, role, content):
+    messages = [{"role": role, "content": content}]
+    if role == "tool":
+        messages[0]["tool_call_id"] = "call_123"
+    assert_raises_code("INVALID_INPUT", ask_ai, AUDIO_MODEL, messages, config=_DUMMY_KEYS)
+    assert captured_bodies == []
+
+
+@pytest.mark.parametrize("key", ["messages", "input"])
+@pytest.mark.parametrize("model", ["gpt-4o", AUDIO_MODEL])
+def test_body_cannot_bypass_audio_checks(captured_bodies, key, model):
+    overrides = {key: [{"role": "user", "content": [chat_audio()]}]}
+    assert_raises_code("INVALID_INPUT", ask_ai, model, "hi", extra_body=overrides, config=_DUMMY_KEYS)
+    assert captured_bodies == []
+
+
+def test_anthropic_litellm_refuses_audio_instead_of_dropping_it(captured_bodies):
+    assert_raises_code("UNSUPPORTED_MODALITY", ask_ai, "claude-opus-5-5", "hi",
+                       config={"anthropic_api_key": "dummy"}, audio=[WAV_URI], direct_sdk=False)
     assert captured_bodies == []
 
 
@@ -252,6 +314,13 @@ def test_file_id_audio_does_not_count_toward_size(small_limits):
     check_audio_size(parts + [chat_audio(data="A" * 100)])
 
 
+def test_request_limit_counts_decoded_bytes_without_padding(monkeypatch, captured_bodies):
+    monkeypatch.setattr(openai_responses, "MAX_REQUEST_AUDIO_BYTES", 4)
+    uri = "data:audio/wav;base64,QUJDRA=="
+    ask_ai(AUDIO_MODEL, "hi", audio=[uri], config=_DUMMY_KEYS)
+    _assert_one_audio_request(captured_bodies, uri)
+
+
 def test_clip_under_both_limits_is_sent(small_limits, captured_bodies):
     uri = b64_uri(100)
     assert ask_ai(AUDIO_MODEL, "hi", audio=[uri], config=_DUMMY_KEYS) == "OK"
@@ -291,6 +360,15 @@ def test_pre_send_error_reaches_caller_unwrapped_and_unretried(bypassed_handler,
     assert "Nothing was sent" in err.message
     assert captured_bodies == []
     assert bypassed_handler.count("user") == 1  # one conversion, no retry
+
+
+def test_pre_send_check_catches_wrong_clip_with_same_count(monkeypatch, captured_bodies):
+    def substitute(self, content, role):
+        return [{"type": "input_audio", "audio_url": "data:audio/wav;base64,QUJD"}]
+
+    monkeypatch.setattr(_ResponsesHandler, "_convert_content_to_responses_format", substitute)
+    assert_raises_code("INVALID_INPUT", ask_ai, AUDIO_MODEL, "hi", audio=[WAV_URI], config=_DUMMY_KEYS)
+    assert captured_bodies == []
 
 
 # ---------------------------------------------------------------------------

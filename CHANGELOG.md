@@ -1,5 +1,16 @@
 # Changelog
 
+## 3.59.1 - 2026-12-15
+
+Use 3.59.1 for OpenAI audio. In 3.59.0 a malformed message with a single audio object in place of the content list could still send the recording as text.
+
+- The Responses route now refuses that message shape, including in tool results. It checks the converted clips against the originals in order. OpenAI calls also refuse audio supplied through `extra_body.messages` or `extra_body.input`.
+- Inline audio URLs and chat audio parts now get the same format and base64 checks. The router rejects empty file IDs and conflicting sources before sending. Padding no longer counts toward the decoded size limit.
+- Local MP4 and WebM clips passed in `audio=` use audio MIME types even on systems that label those extensions as video. Claude calls with `direct_sdk=False` now refuse audio before sending, as the direct route already did.
+- GPT-5 reasoning summaries now reach Responses with `xhigh` effort and with either top-level summary alias. A null `extra_body.store` no longer removes the default storage opt-out. Plain OpenAI chat no longer imports the optional Responses adapter to check for audio.
+
+All 1,807 tests under `tests/` passed on LiteLLM 1.100.1 with the `o200k_base` tokenizer preloaded and external connections blocked. The new tests capture outgoing requests, including streamed calls. No paid calls.
+
 ## 3.59.0 - 2026-12-15
 
 Audio reaches OpenAI as audio, and the router refuses to send it any other way.

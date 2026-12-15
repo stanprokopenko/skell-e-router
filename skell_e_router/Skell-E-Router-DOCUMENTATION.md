@@ -578,11 +578,12 @@ The router builds an OpenAI-canonical `input_audio` content part:
 
 OpenAI bills audio as input tokens, about 1,200 per minute. A six-second, 576 KB WAV was 159 input tokens and $0.0019 on `gpt-6.3-astra` (2026-12-15).
 
-The router checks three things before an OpenAI request leaves, and raises `RouterError("INVALID_INPUT")` without sending when one fails:
+The router raises `RouterError("INVALID_INPUT")` before sending if any of these checks fail.
 
+- **Input.** Put audio in `audio=` or a list of content parts. Each `input_audio` part needs exactly one source, either an `input_audio` object with format and base64 data, an `audio_url` with a supported base64 audio data URL, or a nonempty `file_id`. Audio calls cannot override `messages` or `input` through `extra_body`.
 - **Size.** One inline clip is at most 50 MiB after base64 encoding, and one request carries at most 64 MiB of decoded audio. These are OpenAI's limits. OpenAI also caps a recording at 20 minutes, which the router does not measure.
 - **Unknown content parts.** LiteLLM's chat-to-Responses conversion turns a part type it does not know into text by writing out the whole part. The router refuses such a part unless it carries its own `text` string, and puts the type in `details["part_type"]`.
-- **Audio leaves as audio.** The built request must hold one audio part for each audio part in the messages. If it does not, the call fails with "Audio input would not reach OpenAI as audio. Nothing was sent."
+- **Audio leaves as audio.** The converted clips and file IDs must match the original inputs in order. Otherwise the call fails with "Audio input would not reach OpenAI as audio. Nothing was sent."
 
 Until 3.59.0 the conversion wrote the audio part into a text part, base64 included. The same six-second WAV went out as 517,268 input tokens and billed $8.28.
 

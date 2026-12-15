@@ -1,5 +1,6 @@
 """OpenAI Responses transport retaining reasoning before chat normalization."""
 
+import base64
 from copy import deepcopy
 from types import SimpleNamespace
 
@@ -9,7 +10,7 @@ from litellm.completion_extras.litellm_responses_transformation.transformation i
 )
 from litellm.responses.utils import ResponseAPILoggingUtils
 
-from .utils import RouterError
+from .utils import RouterError, audio_parts, _AUDIO_MIME_TO_FORMAT
 
 
 # OpenAI's limits for audio in a Responses request: one inline data URL
@@ -42,12 +43,23 @@ def responses_audio_part(part: dict) -> dict:
     Responses takes ``{"type": "input_audio", "audio_url": "data:<mime>;base64,..."}``.
     A part that already has ``audio_url`` or ``file_id`` is returned unchanged.
     """
-    if "audio_url" in part or "file_id" in part:
-        url = part.get("audio_url")
-        if url is not None and not (isinstance(url, str) and url.startswith("data:")):
+    if sum(key in part for key in ("audio_url", "file_id", "input_audio")) != 1:
+        raise RouterError(code="INVALID_INPUT", message="Supply exactly one audio source per input_audio part.")
+    if "file_id" in part:
+        if not isinstance(part["file_id"], str) or not part["file_id"].strip():
+            raise RouterError(code="INVALID_INPUT", message="Audio file_id must be a nonempty string.")
+        return part
+    if "audio_url" in part:
+        url = part["audio_url"]
+        comma = url.find(",") if isinstance(url, str) else -1
+        header = url[:comma] if comma > 0 else ""
+        mime = header.removeprefix("data:").split(";", 1)[0].lower()
+        if (not header.startswith("data:") or not header.lower().endswith(";base64")
+                or _AUDIO_MIME_TO_FORMAT.get(mime) not in _AUDIO_FORMAT_TO_MIME
+                or comma + 1 == len(url)):
             raise RouterError(
                 code="INVALID_INPUT",
-                message="OpenAI takes audio as a base64 data: URL or an uploaded file_id, not a web link.",
+                message="Use a base64 audio data URL in a supported OpenAI format or an uploaded file_id.",
                 details={"part_type": "input_audio"},
             )
         return part
@@ -60,7 +72,7 @@ def responses_audio_part(part: dict) -> dict:
             message="An 'input_audio' content part needs base64 audio in input_audio.data.",
             details={"part_type": "input_audio"},
         )
-    mime = _AUDIO_FORMAT_TO_MIME.get(audio_format)
+    mime = _AUDIO_FORMAT_TO_MIME.get(audio_format) if isinstance(audio_format, str) else None
     if mime is None:
         raise RouterError(
             code="INVALID_INPUT",
@@ -71,17 +83,6 @@ def responses_audio_part(part: dict) -> dict:
     return {"type": "input_audio", "audio_url": f"data:{mime};base64,{data}"}
 
 
-def audio_parts(value) -> list[dict]:
-    """Every ``input_audio`` part in a message list or a Responses ``input`` list."""
-    if isinstance(value, dict):
-        if value.get("type") == "input_audio":
-            return [value]
-        value = list(value.values())
-    if isinstance(value, (list, tuple)):
-        return [part for item in value for part in audio_parts(item)]
-    return []
-
-
 def check_audio_size(parts: list[dict]) -> None:
     """Raise before sending when inline audio is over OpenAI's limits."""
     total = 0
@@ -89,7 +90,14 @@ def check_audio_size(parts: list[dict]) -> None:
         url = responses_audio_part(part).get("audio_url")
         if not isinstance(url, str):
             continue  # an uploaded file_id carries no bytes in the request
-        decoded = len(url.partition(",")[2]) * 3 // 4
+        if len(url) <= MAX_INLINE_AUDIO_URL_BYTES:
+            try:
+                decoded = len(base64.b64decode(url.partition(",")[2], validate=True))
+            except ValueError:
+                raise RouterError(code="INVALID_INPUT", message="Audio data is not valid base64.") from None
+        else:
+            # Don't allocate another copy of an oversized clip to report its size.
+            decoded = (len(url) - url.index(",") - 1) * 3 // 4
         total += decoded
         if len(url) > MAX_INLINE_AUDIO_URL_BYTES or total > MAX_REQUEST_AUDIO_BYTES:
             raise RouterError(
@@ -111,6 +119,8 @@ class _ResponsesHandler(LiteLLMResponsesTransformationHandler):
         for item in content:
             if isinstance(item, dict):
                 part_type = item.get("type")
+                if part_type is not None and not isinstance(part_type, str):
+                    raise RouterError(code="INVALID_INPUT", message="Content part type must be a string.")
                 if part_type == "input_audio":
                     result.append(responses_audio_part(item))
                     continue
@@ -124,6 +134,8 @@ class _ResponsesHandler(LiteLLMResponsesTransformationHandler):
                                  "OpenAI's Responses API."),
                         details={"part_type": part_type},
                     )
+            elif not isinstance(item, str):
+                raise RouterError(code="INVALID_INPUT", message="Expected text or a content part dictionary.")
             result.extend(super()._convert_content_to_responses_format([item], role))
         return result
 
@@ -146,6 +158,13 @@ def complete_openai_responses(model, messages, **kwargs):
             value = source.pop(key, None)
             if summary is None:
                 summary = value
+    # Check before conversion. Tool results and ordinary messages have separate
+    # str(content) fallbacks in LiteLLM, either of which can stringify a clip.
+    for message in messages:
+        content = message.get("content")
+        if content is not None and not isinstance(content, (str, list)):
+            raise RouterError(code="INVALID_INPUT", message="Message content must be text or a list of parts.")
+    given = audio_parts(messages)
     request = handler.transform_request(
         model=model.replace("/responses/", "/", 1), messages=messages,
         optional_params=options, litellm_params={"custom_llm_provider": "openai"},
@@ -153,9 +172,9 @@ def complete_openai_responses(model, messages, **kwargs):
     )
     # Audio must leave as audio. If a LiteLLM change ever bypasses the handler
     # above, the clip would go out as text at hundreds of thousands of tokens.
-    given, sent = audio_parts(messages), audio_parts(request.get("input"))
+    sent = audio_parts(request.get("input"))
     if len(sent) != len(given) or any(
-            not isinstance(part.get("audio_url", part.get("file_id")), str) for part in sent):
+            responses_audio_part(source) != actual for source, actual in zip(given, sent)):
         raise RouterError(
             code="INVALID_INPUT",
             message="Audio input would not reach OpenAI as audio. Nothing was sent.",
