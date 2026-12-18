@@ -50,9 +50,11 @@ For each key the router tries, in order:
 
 1. The `config` dictionary passed to the call.
 2. The environment variable.
-3. 1Password, by running `op read "op://Stan Dev Secrets/<NAME>/credential"`. This requires `OP_SERVICE_ACCOUNT_TOKEN` and an installed copy of `op` on `PATH`. On Windows, use WinGet. The router skips project folders even if they come first on `PATH`. See `_op_install_dirs` in `utils.py` for the supported installation folders.
+3. 1Password, by running `op read "op://<vault>/<NAME>/credential"` against the one vault the service account can read. This requires `OP_SERVICE_ACCOUNT_TOKEN` and an installed copy of `op` on `PATH`. On Windows, use WinGet. The router skips project folders even if they come first on `PATH`. See `_op_install_dirs` in `utils.py` for the supported installation folders.
 
-The first read takes about 1.5 seconds. The router caches each key for the life of the process under the same service account token. It retries a failed read after 60 seconds. Restart a running process to pick up a changed vault item.
+The router names no vault. It runs `op vault list` and uses the vault when the service account can read exactly one. A service account that can read several vaults gets no 1Password lookup until `SKELL_E_ROUTER_OP_VAULT` holds the name or id of the vault to use. A value that cannot be a vault name, such as one with a `/` in it, turns the 1Password step off.
+
+The first read takes about 2.5 seconds, one to find the vault and 1.5 for the key. Later keys take about 1.5 seconds each. The router caches the vault and each key for the life of the process under the same service account token and `SKELL_E_ROUTER_OP_VAULT` value. It retries a failed read or a failed vault search after 60 seconds. Restart a running process to pick up a changed vault item.
 
 The router always passes the key it found to the provider, so LiteLLM and the provider SDKs never do their own environment lookup.
 

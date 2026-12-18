@@ -111,11 +111,14 @@ PROVIDER_ENV_KEY = {
 # SECRETS
 #---------
 
-# The 1Password vault read as the last lookup step, one item per variable name.
-OP_VAULT = "Stan Dev Secrets"
+# 1Password is the last lookup step, one item per variable name. The router
+# names no vault. It reads the one vault the service account can read, or the
+# vault this variable names when the account can read several.
+_OP_VAULT_ENV = "SKELL_E_ROUTER_OP_VAULT"
+_OP_VAULT_ID = re.compile(r"[a-z0-9]{26}\Z")
 _OP_TIMEOUT_SECONDS = 10
-# A failed read is retried after this long, so one network blip does not hide
-# a key for the rest of a long-running process. A successful read is kept.
+# A failed read or vault search is retried after this long, so one network blip
+# does not hide a key for the rest of a long-running process. A success is kept.
 _OP_MISS_TTL_SECONDS = 60
 _SECRET_NAME = re.compile(r"[A-Z][A-Z0-9_]*\Z")
 _op_hits: dict[str, str] = {}
@@ -123,6 +126,14 @@ _op_misses: dict[str, float] = {}
 _op_name_locks: dict[str, threading.Lock] = {}
 _op_guard = threading.Lock()
 _op_scope: bytes | None = None
+# The vault found for `_op_scope`, or when the search for it last failed.
+_op_vault_id: str | None = None
+_op_vault_missed_at: float | None = None
+_op_vault_lock = threading.Lock()
+
+
+class _NoVault(Exception):
+    """There is no vault to read, which says nothing about any one item."""
 
 
 def _op_install_dirs() -> set[Path]:
@@ -157,36 +168,117 @@ def _find_op() -> str | None:
     return None
 
 
+def _op_scope_of(token: str | None, vault: str | None) -> bytes | None:
+    """One cache per service account token and vault choice. None when signed out."""
+    if not token:
+        return None
+    account = hashlib.sha256(token.encode(errors="surrogatepass")).digest()
+    return hashlib.sha256(account + (vault or "").encode(errors="surrogatepass")).digest()
+
+
+def _op_scope_in(env: Mapping[str, str]) -> bytes | None:
+    return _op_scope_of(env.get("OP_SERVICE_ACCOUNT_TOKEN"), env.get(_OP_VAULT_ENV))
+
+
+def _op_vault_name_ok(value: str) -> bool:
+    """A vault name may hold spaces. It is one segment of an `op://` reference."""
+    return 0 < len(value) <= 100 and value.isprintable() and "/" not in value and bool(value.strip())
+
+
+def _op_run(args: list[str], env: dict[str, str]) -> bytes | None:
+    """What one `op` command printed, or None when it failed or could not run."""
+    try:
+        result = subprocess.run(
+            args, stdin=subprocess.DEVNULL, capture_output=True, timeout=_OP_TIMEOUT_SECONDS, env=env,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return result.stdout if result.returncode == 0 else None
+
+
+def _op_list_only_vault(op_path: str, env: dict[str, str]) -> str | None:
+    """The id of the vault this service account can read, when there is exactly one."""
+    output = _op_run([op_path, "vault", "list", "--format", "json"], env)
+    if output is None:
+        return None
+    try:
+        vaults = json.loads(output)
+    except (ValueError, RecursionError):
+        return None
+    if not isinstance(vaults, list) or len(vaults) != 1 or not isinstance(vaults[0], dict):
+        return None
+    vault_id = vaults[0].get("id")
+    if not isinstance(vault_id, str) or not _OP_VAULT_ID.fullmatch(vault_id):
+        return None
+    return vault_id
+
+
+def _op_only_vault(op_path: str, env: dict[str, str]) -> str:
+    """Search once per scope, however many names wait for the answer, or raise `_NoVault`."""
+    global _op_vault_id, _op_vault_missed_at
+    scope = _op_scope_in(env)
+    with _op_vault_lock:
+        with _op_guard:
+            if scope is None or scope != _op_scope:
+                raise _NoVault
+            if _op_vault_id is not None:
+                return _op_vault_id
+            missed_at = _op_vault_missed_at
+        if missed_at is not None and time.monotonic() - missed_at < _OP_MISS_TTL_SECONDS:
+            raise _NoVault
+        vault_id = _op_list_only_vault(op_path, env)
+        with _op_guard:
+            # An answer for a sign-in that has since changed is not recorded.
+            if scope != _op_scope or scope != _op_scope_in(os.environ):
+                raise _NoVault
+            if vault_id is None:
+                _op_vault_missed_at = time.monotonic()
+                raise _NoVault
+            _op_vault_id = vault_id
+            _op_vault_missed_at = None
+        return vault_id
+
+
 def _op_read_uncached(name: str, env: dict[str, str] | None = None) -> str | None:
+    """Read one item. Raises `_NoVault` when there is no vault to read it from."""
     # Only a service account signs in without a prompt. Without its token the
     # CLI could open a 1Password sign-in window, so the read is skipped.
     if env is None:
         env = os.environ.copy()
     if not _SECRET_NAME.fullmatch(name) or not env.get("OP_SERVICE_ACCOUNT_TOKEN"):
         return None
+    # A vault name that cannot be right stops here. Falling back to the search
+    # would hide the typo behind a read of some other vault.
+    vault = env.get(_OP_VAULT_ENV)
+    if vault and not _op_vault_name_ok(vault):
+        raise _NoVault
     op_path = _find_op()
     if op_path is None:
         return None
-    try:
-        result = subprocess.run(
-            [op_path, "read", "--no-newline", f"op://{OP_VAULT}/{name}/credential"],
-            stdin=subprocess.DEVNULL, capture_output=True, timeout=_OP_TIMEOUT_SECONDS, env=env,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-        )
-    except (OSError, subprocess.SubprocessError):
+    if not vault:
+        vault = _op_only_vault(op_path, env)
+    output = _op_run([op_path, "read", "--no-newline", f"op://{vault}/{name}/credential"], env)
+    if output is None:
         return None
-    if result.returncode != 0:
-        return None
-    return result.stdout.decode("utf-8", errors="replace").strip() or None
+    return output.decode("utf-8", errors="replace").strip() or None
+
+
+def _op_forget() -> None:
+    global _op_vault_id, _op_vault_missed_at
+    _op_hits.clear()
+    _op_misses.clear()
+    _op_vault_id = None
+    _op_vault_missed_at = None
 
 
 def _reset_op_cache() -> None:
     # A fork inherits both the parent's keys and locks held by vanished threads.
-    global _op_guard, _op_scope
+    global _op_guard, _op_vault_lock, _op_scope
     _op_guard = threading.Lock()
+    _op_vault_lock = threading.Lock()
     _op_scope = None
-    _op_hits.clear()
-    _op_misses.clear()
+    _op_forget()
     _op_name_locks.clear()
 
 
@@ -195,16 +287,16 @@ if hasattr(os, "register_at_fork"):
 
 
 def _op_read(name: str) -> str | None:
-    """Share reads only within one process and one service account session."""
+    """Share reads only within one process, one service account session and one vault choice."""
     global _op_scope
     if not _SECRET_NAME.fullmatch(name):
         return None
     token = os.environ.get("OP_SERVICE_ACCOUNT_TOKEN")
-    scope = hashlib.sha256(token.encode(errors="surrogatepass")).digest() if token else None
+    vault = os.environ.get(_OP_VAULT_ENV)
+    scope = _op_scope_of(token, vault)
     with _op_guard:
         if scope != _op_scope:
-            _op_hits.clear()
-            _op_misses.clear()
+            _op_forget()
             _op_scope = scope
         if not token:
             return None
@@ -218,13 +310,21 @@ def _op_read(name: str) -> str | None:
             missed_at = _op_misses.get(name)
         if missed_at is not None and time.monotonic() - missed_at < _OP_MISS_TTL_SECONDS:
             return None
-        # Keep the CLI sign-in consistent with the cache even if the parent
-        # changes its environment while another thread is waiting.
+        # Keep the CLI sign-in and the vault consistent with the cache even if
+        # the parent changes its environment while another thread is waiting.
         env = os.environ.copy()
         env["OP_SERVICE_ACCOUNT_TOKEN"] = token
-        value = _op_read_uncached(name, env)
+        if vault:
+            env[_OP_VAULT_ENV] = vault
+        else:
+            env.pop(_OP_VAULT_ENV, None)
+        try:
+            value = _op_read_uncached(name, env)
+        except _NoVault:
+            # Not a miss for this name: the vault search has its own retry clock.
+            return None
         with _op_guard:
-            if scope != _op_scope or token != os.environ.get("OP_SERVICE_ACCOUNT_TOKEN"):
+            if scope != _op_scope or scope != _op_scope_in(os.environ):
                 return None
             if value:
                 _op_hits[name] = value

@@ -1,5 +1,18 @@
 # Changelog
 
+## 3.60.2 - 2026-12-18
+
+The router no longer contains a vault name.
+
+- 1Password lookups now read the one vault the service account can read. The router finds it with `op vault list` and reads each item by vault id. The vault name is gone from the code, the README and the packaged documentation, and `utils.OP_VAULT` is removed.
+- **Changed:** a service account that can read several vaults gets no 1Password lookup until `SKELL_E_ROUTER_OP_VAULT` holds the name or id of the vault to use. With the variable set, the router skips the search. A value that cannot be a vault name turns the 1Password step off, so a typo shows up as a missing key and never as a read from another vault. That covers a value of only spaces, one longer than 100 characters, and one with a `/` or a control character in it. An empty value counts as not set.
+- The router searches for the vault once per process and service account token, however many keys or threads ask. It retries a failed search after 60 seconds, the same wait as a failed read, and a failed search does not count as a failed read for any key. Changing the token or `SKELL_E_ROUTER_OP_VAULT`, or forking, starts a fresh cache.
+- The first key read now takes about 2.5 seconds on Stan's PC, one second more than in 3.60.1. Later keys take about 1.5 seconds each, as before.
+
+Verified without network calls: 85 new tests in `tests/test_secret_resolver.py` cover the vault search, its cache and retry, and the override. One of them fails if any file in the package or the README names the old vault. 1,960 tests under `tests/` pass. The 2 that fail are the `test_luna_limit_reaches_chat_http[True-*]` tests already listed in [tasks](docs/TASKS.md).
+
+Verified with real reads on 2026-12-18, from a child process with `GROQ_API_KEY` and `XAI_API_KEY` removed: both keys came back from 1Password, read by vault id. A well-formed name of a vault that does not exist returned nothing. The value `a/b` returned nothing and never started `op`. A wheel built from this version has no file that names the old vault.
+
 ## 3.60.1 - 2026-12-17
 
 Security review of 3.60.0 for internal tools.

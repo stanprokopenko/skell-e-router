@@ -8,6 +8,8 @@ os.environ["PYTHON_DOTENV_DISABLED"] = "1"
 for _name in tuple(os.environ):
     if _name.upper().endswith(("_KEY", "_TOKEN", "_SECRET", "_PASSWORD")):
         os.environ.pop(_name)
+# A developer's own vault choice must not steer the 1Password tests.
+os.environ.pop("SKELL_E_ROUTER_OP_VAULT", None)
 
 import pytest
 
@@ -25,3 +27,5 @@ def no_real_1password(monkeypatch):
     monkeypatch.setattr(utils, "_op_hits", {})
     monkeypatch.setattr(utils, "_op_misses", {})
     monkeypatch.setattr(utils, "_op_name_locks", {})
+    monkeypatch.setattr(utils, "_op_vault_id", None)
+    monkeypatch.setattr(utils, "_op_vault_missed_at", None)
