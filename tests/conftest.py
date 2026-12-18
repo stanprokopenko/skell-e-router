@@ -1,15 +1,17 @@
-"""Pytest conftest — re-exports helpers so existing test_config.py keeps working."""
+"""Isolate tests before the router or its provider libraries are imported."""
 
 import os
+
+# LiteLLM can load .env on import. Never give it a real key to cache or
+# a vault session to use, even during collection or fixture teardown.
+os.environ["PYTHON_DOTENV_DISABLED"] = "1"
+for _name in tuple(os.environ):
+    if _name.upper().endswith(("_KEY", "_TOKEN", "_SECRET", "_PASSWORD")):
+        os.environ.pop(_name)
 
 import pytest
 
 from skell_e_router import utils
-
-# Real keys never enter a test run: a failed assertion prints the values it
-# compared. This changes the test process's own environment only.
-for _name in [*utils.PROVIDER_ENV_KEY.values(), "TYPESAFE_API_KEY", "GOOGLE_API_KEY", "OP_SERVICE_ACCOUNT_TOKEN"]:
-    os.environ.pop(_name, None)
 
 
 @pytest.fixture(autouse=True)
@@ -19,6 +21,7 @@ def no_real_1password(monkeypatch):
     Tests of the 1Password step patch `_find_op` and `subprocess.run` again.
     """
     monkeypatch.setattr(utils, "_find_op", lambda: None)
+    monkeypatch.setattr(utils, "_op_scope", None)
     monkeypatch.setattr(utils, "_op_hits", {})
     monkeypatch.setattr(utils, "_op_misses", {})
     monkeypatch.setattr(utils, "_op_name_locks", {})

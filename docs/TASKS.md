@@ -3,8 +3,8 @@
 ## Keys from 1Password, 2026-12-17
 
 - [x] Released 3.60.0: one lookup, `resolve_secret`, tries config, then the environment, then 1Password, and the router always passes the key to the provider. Real calls passed with every provider variable hidden from the child process. See the [changelog](../CHANGELOG.md).
-- [ ] Security review of 3.60.0 by a fresh lead. The change reads secrets and starts the `op` program.
-- [ ] Solar Sailer must move its locked router to `3.60.0+solar1` ([procedure](../../solar-sailer/editor/server/locked-wheels/README.md), "Change a dependency"). Until then an `npm install` in `solar-sailer/editor` sees a version mismatch and installs `3.59.1+solar1` into the user site, which loads ahead of the shared Python's 3.60.0 and brings back the env-only lookup.
+- [x] Reviewed 3.60.0 and fixed CLI selection, cache scope, provider diagnostics and pytest isolation in [3.60.1](../CHANGELOG.md).
+- [ ] Solar Sailer needs `3.60.1+solar1` in both Python locks. The Solar Sailer lead owns the [lock update](../../solar-sailer/editor/server/locked-wheels/README.md). An older user install takes precedence over the shared copy.
 - [ ] `META_API_KEY` has no item in the vault. Save it before the Windows variable is removed, or Meta models stop working.
 - [ ] `scripts/run_security_tests_offline.py tests` fails about 60 tests in `tests/test_ask_ai_max_attempts.py`, because it blocks the local server those tests call. Plain `pytest` passes them. Let the runner allow loopback connections, or skip that file under it.
 
@@ -55,7 +55,7 @@
 
 - [x] Released 3.53.0: `classify()` accepts `jev-1.14.0`. `jev` stays pinned to `jev-1.13.0` and `jev-latest` is unchanged. Unblocks Solar Sailer's Jev pin in Face tracking and Motion Action.
 - [ ] Solar Sailer: point `sources.json` at the 3.53.0 commit, regenerate both Python locks (`editor/server/locked-wheels/README.md`), then pin `jev-1.14.0`. Its installer build refuses to start until the locks catch up with this repo's `main`. Owned by a solar-sailer lead.
-- [ ] Two Luna streaming tests need the `o200k_base` tokenizer on LiteLLM 1.100.1. Preloading it before the tests block network access makes both pass. The root `test_grounding.py` is a live script. Run the offline suite under `tests/`.
+- [ ] Two Luna streaming tests need the `o200k_base` tokenizer on LiteLLM 1.100.1. Preloading it before the tests block network access makes both pass.
 
 ## Gemini 4 Neon, 2026-11-18
 

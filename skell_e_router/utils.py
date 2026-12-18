@@ -1,4 +1,6 @@
 import litellm
+import hashlib
+from pathlib import Path
 import os
 import io
 import json
@@ -120,29 +122,47 @@ _op_hits: dict[str, str] = {}
 _op_misses: dict[str, float] = {}
 _op_name_locks: dict[str, threading.Lock] = {}
 _op_guard = threading.Lock()
+_op_scope: bytes | None = None
+
+
+def _op_install_dirs() -> set[Path]:
+    """Project tools can prepend absolute, project-controlled folders to PATH."""
+    if sys.platform != "win32":
+        return {Path(p) for p in ("/usr/bin", "/usr/local/bin", "/opt/homebrew/bin",
+                                  "/home/linuxbrew/.linuxbrew/bin", "/snap/bin")}
+    return {
+        Path(root) / subdir
+        for variable, subdir in (
+            ("LOCALAPPDATA", "Microsoft/WinGet/Links"),
+            ("LOCALAPPDATA", "1Password/app/8"),
+            ("ProgramFiles", "1Password CLI"),
+            ("ProgramFiles", "1Password"),
+            ("ProgramFiles", "WinGet/Links"),
+        )
+        if (root := os.environ.get(variable)) and Path(root).is_absolute()
+    }
 
 
 def _find_op() -> str | None:
-    """Full path of the 1Password CLI, searching absolute PATH folders only.
-
-    shutil.which and Windows' own program lookup also try the current folder,
-    which would let a file named op.exe in a project directory run instead.
-    """
+    """Only look in installed CLI directories on PATH, never a project folder."""
     filename = "op.exe" if sys.platform == "win32" else "op"
+    trusted = _op_install_dirs()
     for folder in os.environ.get("PATH", "").split(os.pathsep):
-        folder = folder.strip('"')
-        if not folder or not os.path.isabs(folder):
+        directory = Path(folder.strip('"'))
+        if directory not in trusted:
             continue
-        candidate = os.path.join(folder, filename)
-        if os.path.isfile(candidate):
-            return candidate
+        candidate = directory / filename
+        if candidate.is_file():
+            return str(candidate)
     return None
 
 
-def _op_read_uncached(name: str) -> str | None:
+def _op_read_uncached(name: str, env: dict[str, str] | None = None) -> str | None:
     # Only a service account signs in without a prompt. Without its token the
     # CLI could open a 1Password sign-in window, so the read is skipped.
-    if not os.environ.get("OP_SERVICE_ACCOUNT_TOKEN"):
+    if env is None:
+        env = os.environ.copy()
+    if not _SECRET_NAME.fullmatch(name) or not env.get("OP_SERVICE_ACCOUNT_TOKEN"):
         return None
     op_path = _find_op()
     if op_path is None:
@@ -150,7 +170,7 @@ def _op_read_uncached(name: str) -> str | None:
     try:
         result = subprocess.run(
             [op_path, "read", "--no-newline", f"op://{OP_VAULT}/{name}/credential"],
-            stdin=subprocess.DEVNULL, capture_output=True, timeout=_OP_TIMEOUT_SECONDS,
+            stdin=subprocess.DEVNULL, capture_output=True, timeout=_OP_TIMEOUT_SECONDS, env=env,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
     except (OSError, subprocess.SubprocessError):
@@ -160,23 +180,52 @@ def _op_read_uncached(name: str) -> str | None:
     return result.stdout.decode("utf-8", errors="replace").strip() or None
 
 
+def _reset_op_cache() -> None:
+    # A fork inherits both the parent's keys and locks held by vanished threads.
+    global _op_guard, _op_scope
+    _op_guard = threading.Lock()
+    _op_scope = None
+    _op_hits.clear()
+    _op_misses.clear()
+    _op_name_locks.clear()
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_reset_op_cache)
+
+
 def _op_read(name: str) -> str | None:
-    """Read one secret from 1Password, at most once per process per name."""
-    if not _SECRET_NAME.match(name):
+    """Share reads only within one process and one service account session."""
+    global _op_scope
+    if not _SECRET_NAME.fullmatch(name):
         return None
+    token = os.environ.get("OP_SERVICE_ACCOUNT_TOKEN")
+    scope = hashlib.sha256(token.encode(errors="surrogatepass")).digest() if token else None
     with _op_guard:
-        if name in _op_hits:
-            return _op_hits[name]
+        if scope != _op_scope:
+            _op_hits.clear()
+            _op_misses.clear()
+            _op_scope = scope
+        if not token:
+            return None
         name_lock = _op_name_locks.setdefault(name, threading.Lock())
     with name_lock:
         with _op_guard:
+            if scope != _op_scope:
+                return None
             if name in _op_hits:
                 return _op_hits[name]
             missed_at = _op_misses.get(name)
         if missed_at is not None and time.monotonic() - missed_at < _OP_MISS_TTL_SECONDS:
             return None
-        value = _op_read_uncached(name)
+        # Keep the CLI sign-in consistent with the cache even if the parent
+        # changes its environment while another thread is waiting.
+        env = os.environ.copy()
+        env["OP_SERVICE_ACCOUNT_TOKEN"] = token
+        value = _op_read_uncached(name, env)
         with _op_guard:
+            if scope != _op_scope or token != os.environ.get("OP_SERVICE_ACCOUNT_TOKEN"):
+                return None
             if value:
                 _op_hits[name] = value
                 _op_misses.pop(name, None)
@@ -696,7 +745,7 @@ def _retry_after_wait(retry_state) -> float:
 def check_environment_variables(verbosity: str = 'none', config: dict | None = None):
     # Threads, because each 1Password read takes about a second and a half.
     with ThreadPoolExecutor(max_workers=len(REQUIRED_ENV_KEYS)) as pool:
-        found = list(pool.map(lambda key: resolve_secret(key, config), REQUIRED_ENV_KEYS))
+        found = list(pool.map(lambda key: bool(resolve_secret(key, config)), REQUIRED_ENV_KEYS))
     missing = [key for key, value in zip(REQUIRED_ENV_KEYS, found) if not value]
     if missing:
         if verbosity != 'none':
@@ -742,8 +791,8 @@ def resolve_model_alias(model_alias: str) -> AIModel:
 def _print_request_details(messages: list[dict], kwargs: dict, model_name: str, verbosity: str = 'none'):
     
     if verbosity == 'debug':
-        # Print kwargs
-        print(f"\nKWARGS:\n\n{json.dumps(kwargs, indent=4)}\n\n")
+        # Caller options can include authorization headers or signed URLs.
+        print(f"\nOPTION NAMES: {list(kwargs)}\n")
 
         # Print messages
         print(f"\nMESSAGES:\n\n{json.dumps(messages, indent=4)}\n\n")
@@ -810,19 +859,6 @@ def _print_response_details(response, verbosity: str = 'none', request_duration_
     if verbosity == 'none':
         return
     
-    # Print Raw Response
-    if verbosity == 'debug':
-        try:
-            # Attempt to pretty-print using Pydantic's model_dump_json if available
-            pretty_response = response.model_dump_json(indent=4)
-        except AttributeError:
-            # Fallback for objects that don't have model_dump_json (e.g., older LiteLLM versions or other types)
-            try:
-                pretty_response = json.dumps(vars(response), indent=4, default=str) # Fallback to vars()
-            except TypeError: # vars() might fail on some objects
-                pretty_response = str(response) # Safest fallback
-        print("\n\n" + "-" * 32 + f"\nRAW RESPONSE:\n\n{pretty_response}\n\n")
-
     # Print Response Content
     if verbosity == 'response' or verbosity == 'info' or verbosity == 'debug':
 
@@ -855,7 +891,6 @@ def _print_response_details(response, verbosity: str = 'none', request_duration_
             'Total Tokens': getattr(usage, 'total_tokens', None),
             'Tool Calls': getattr(message, 'tool_calls', None),
             'Function Call': getattr(message, 'function_call', None),
-            'Provider Specific Fields': getattr(message, 'provider_specific_fields', None),
             # Safety ratings will be added below if applicable
         }
 

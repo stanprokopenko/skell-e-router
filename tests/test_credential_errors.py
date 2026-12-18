@@ -111,6 +111,32 @@ def test_chat_diagnostics_and_exception_graph(monkeypatch, credentials, capsys, 
     ), capsys, caplog)
 
 
+def test_image_client_failure_and_debug_options(monkeypatch, credentials, capsys, caplog):
+    from skell_e_router import images
+    monkeypatch.setattr(images, "_get_openai_client", MagicMock(side_effect=provider_failure()))
+    capture_safe_failure(lambda: router.generate_image(
+        "gpt-image", "a cat", config=credentials, verbosity="debug",
+        extra_headers={"Authorization": diagnostic()},
+    ), capsys, caplog)
+
+
+def test_chat_debug_omits_credentials_and_raw_diagnostics(capsys, monkeypatch):
+    utils._print_request_details([], {"extra_headers": {"Authorization": diagnostic()}}, "test", "debug")
+    raw = MagicMock()
+    raw.model_dump_json.return_value = diagnostic()
+    raw.model = "test"
+    raw.choices[0].message.content = "hello"
+    raw.choices[0].message.provider_specific_fields = {"details": diagnostic()}
+    monkeypatch.setattr(utils, "_compute_response_cost", lambda *_: None)
+    utils._print_response_details(raw, "debug")
+    response = router.AIResponse(content="hello", model="test", raw_response=diagnostic())
+    for sdk in (anthropic_direct, gemini_direct):
+        sdk._print_response(response, "test", "debug", 1.0)
+    output = capsys.readouterr()
+    assert "hello" in output.out
+    assert_no_diagnostics(output.out + output.err + repr(response))
+
+
 @pytest.mark.parametrize("operation", ["chat", "embedding", "upload"])
 def test_real_h11_malformed_authorization(monkeypatch, credentials, capsys, caplog, operation):
     transported_keys = []
@@ -302,6 +328,7 @@ def test_deep_research_reconnect_logs_and_failed_result(monkeypatch, credentials
     result = router.ask_deep_research("hello", stream=True, verbosity="debug", resolve_citations=False)
     assert result.status == "failed"
     assert result.error
+    assert_no_diagnostics(repr(result))
     assert_no_diagnostics(result.error)
     output = capsys.readouterr()
     assert_no_diagnostics(output.out + output.err + caplog.text)

@@ -835,12 +835,6 @@ def _print_response(response: AIResponse, model_name: str, verbosity: str, durat
     if verbosity in ('response', 'info', 'debug'):
         print(f"\nRESPONSE:\n\n{response.content}\n\n\n")
 
-    if verbosity == 'debug':
-        try:
-            print("\n\n" + "-" * 32 + f"\nRAW RESPONSE:\n\n{response.raw_response}\n\n")
-        except Exception:
-            pass
-
     if verbosity in ('info', 'debug'):
         stats = {
             'Model': response.model + " (direct)",

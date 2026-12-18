@@ -37,6 +37,14 @@ from tests.test_classification import QUESTIONS, http_response
 OP_PATH = r"C:\tools\op.exe"
 
 
+def test_process_has_no_inherited_credentials():
+    names = {*PROVIDER_ENV_KEY.values(), "TYPESAFE_API_KEY", "GOOGLE_API_KEY", "OP_SERVICE_ACCOUNT_TOKEN"}
+    inherited_names = names.intersection(os.environ)
+    assert not inherited_names
+    dotenv_disabled = os.environ.get("PYTHON_DOTENV_DISABLED")
+    assert dotenv_disabled == "1"
+
+
 class Vault:
     """Records `op read` calls and answers them from `items`."""
 
@@ -136,6 +144,40 @@ class TestOpRead:
         resolve_secret("XAI_API_KEY")
         assert vault.names == ["GROQ_API_KEY", "XAI_API_KEY"]
 
+    def test_cache_respects_sign_out_and_account_changes(self, vault):
+        vault.items = {"GROQ_API_KEY": "first"}
+        assert resolve_secret("GROQ_API_KEY") == "first"
+        assert resolve_secret("META_API_KEY") is None
+        os.environ["OP_SERVICE_ACCOUNT_TOKEN"] = "ops_other"
+        vault.items = {"GROQ_API_KEY": "second", "META_API_KEY": "now-present"}
+        assert resolve_secret("GROQ_API_KEY") == "second"
+        assert resolve_secret("META_API_KEY") == "now-present"
+        del os.environ["OP_SERVICE_ACCOUNT_TOKEN"]
+        assert resolve_secret("GROQ_API_KEY") is None
+        assert len(vault.calls) == 4
+
+    def test_account_changed_during_read(self, vault, monkeypatch):
+        def switch(*args, **kwargs):
+            os.environ["OP_SERVICE_ACCOUNT_TOKEN"] = "ops_other"
+            return vault.run(*args, **kwargs)
+
+        monkeypatch.setattr(utils.subprocess, "run", switch)
+        assert resolve_secret("GROQ_API_KEY") is None
+        assert not utils._op_hits
+
+    def test_failed_cli_output_is_private(self, vault, monkeypatch, capsys, caplog):
+        marker = b"synthetic-cli-output"
+        run = MagicMock(side_effect=[
+            subprocess.TimeoutExpired("op", 10, output=marker, stderr=marker),
+            subprocess.CompletedProcess(["op"], 1, stdout=marker, stderr=marker),
+        ])
+        monkeypatch.setattr(utils.subprocess, "run", run)
+        for name in ("OPENAI_API_KEY", "GROQ_API_KEY"):
+            assert resolve_secret(name) is None
+        output = capsys.readouterr()
+        assert marker.decode() not in output.out + output.err + caplog.text
+        assert run.call_count == 2
+
     def test_threads_share_one_read(self, vault):
         results = []
         threads = [threading.Thread(target=lambda: results.append(resolve_secret("GROQ_API_KEY")))
@@ -202,15 +244,26 @@ class TestFindOp:
 
     FILENAME = "op.exe" if sys.platform == "win32" else "op"
 
-    def test_finds_op_in_an_absolute_path_folder(self, tmp_path, monkeypatch):
-        (tmp_path / self.FILENAME).write_bytes(b"")
-        monkeypatch.setenv("PATH", os.pathsep.join([str(tmp_path / "empty"), str(tmp_path)]))
-        assert real_find_op() == str(tmp_path / self.FILENAME)
+    def test_project_cannot_shadow_installed_op(self, tmp_path, monkeypatch):
+        project = tmp_path / "node_modules" / ".bin"
+        project.mkdir(parents=True)
+        (project / self.FILENAME).write_bytes(b"")
+        installed = tmp_path / "Microsoft" / "WinGet" / "Links"
+        installed.mkdir(parents=True)
+        (installed / self.FILENAME).write_bytes(b"")
+        if sys.platform == "win32":
+            monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+        else:
+            monkeypatch.setattr(utils, "_op_install_dirs", lambda: {installed})
+        monkeypatch.setenv("PATH", str(project))
+        assert real_find_op() is None
+        monkeypatch.setenv("PATH", os.pathsep.join([str(project), f'"{installed}"']))
+        assert real_find_op() == str(installed / self.FILENAME)
 
     def test_ignores_the_current_folder(self, tmp_path, monkeypatch):
         (tmp_path / self.FILENAME).write_bytes(b"")
         monkeypatch.chdir(tmp_path)
-        monkeypatch.setenv("PATH", os.pathsep.join(["", ".", "relative"]))
+        monkeypatch.setenv("PATH", os.pathsep.join(["", ".", "relative", str(tmp_path)]))
         assert real_find_op() is None
 
     def test_none_without_path(self, monkeypatch):
@@ -359,4 +412,7 @@ class TestCallSites:
             check_environment_variables(config={"xai_api_key": "xai"})
         assert exc.value.code == "MISSING_ENV"
         assert exc.value.details["missing"] == ["GEMINI_API_KEY", "ANTHROPIC_API_KEY", "DEEPINFRA_API_KEY"]
+        # Tracebacks with locals must not dump the other providers' credentials.
+        frame = exc.traceback[-1].frame
+        assert all(type(item) is bool for item in frame.f_locals["found"])
 

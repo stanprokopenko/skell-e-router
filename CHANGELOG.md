@@ -1,5 +1,14 @@
 # Changelog
 
+## 3.60.1 - 2026-12-17
+
+Security review of 3.60.0 for internal tools.
+
+- A project could put its own `op` ahead of 1Password in an absolute folder on `PATH`. The router now checks only installed CLI folders. Custom installations outside those folders need to move or use config or environment keys. Stan's WinGet install works as before.
+- A process that changed service accounts could reuse the previous account's keys or failed lookups. Changing the token or forking starts a fresh cache. The first lookup after a change takes another CLI read.
+- A failed key check could expose other keys in a traceback with locals. The check now collects only yes or no. Image client setup errors now use the same safe messages as request errors. Debug logs omit option values and raw provider responses. Printing a Deep Research result skips raw provider data. Callers can still access those fields directly.
+- A failed test could print an inherited key. Pytest now strips credentials and disables dotenv before importing the router. The live Gemini grounding check moved to `scripts/check_grounding.py`. Run it separately for a pass or fail result, without raw diagnostics.
+
 ## 3.60.0 - 2026-12-17
 
 The router can read its keys from 1Password, so a script keeps working after the Windows variable is removed.

@@ -550,13 +550,12 @@ def _generate_image_openai_compatible(
         print(f"\nIMAGE ({image_model.name}) — {n} image(s) via {endpoint}...\n")
     if verbosity == "debug":
         print(f"PROMPT: {prompt}")
-        print(f"PARAMS: {params}")
+        print(f"PARAMETER NAMES: {list(params)}")
         if edit_images:
             print(f"REFERENCE IMAGES: {[name for name, _, _ in edit_images]}")
 
-    client = _get_openai_client(api_key, image_model.api_base)
-
     try:
+        client = _get_openai_client(api_key, image_model.api_base)
         response, duration_s = _perform_image_request(
             client=client,
             prompt=prompt,

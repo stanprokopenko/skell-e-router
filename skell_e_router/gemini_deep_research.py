@@ -47,7 +47,7 @@ class DeepResearchUsage:
     completion_cost: float | None = None
     total_cost: float | None = None
     # Raw usage data from API
-    raw_usage: dict = field(default_factory=dict)
+    raw_usage: dict = field(default_factory=dict, repr=False)
 
 
 @dataclass
@@ -78,14 +78,14 @@ class DeepResearchResult:
     text: str | None = None
     text_without_sources: str | None = None  # Report text with sources section removed
     error: str | None = None
-    outputs: list = field(default_factory=list)
-    citations: list = field(default_factory=list)  # Raw citations from API
+    outputs: list = field(default_factory=list, repr=False)
+    citations: list = field(default_factory=list, repr=False)  # Raw citations from API
     parsed_citations: list[ParsedCitation] = field(default_factory=list)  # Structured citations
     # Metadata for cost tracking
     usage: DeepResearchUsage | None = None
     duration_seconds: float | None = None
     # Raw interaction object for advanced use
-    raw_interaction: Any = None
+    raw_interaction: Any = field(default=None, repr=False)
     
     def to_dict(self) -> dict:
         """Convert to dictionary for JSON serialization."""
