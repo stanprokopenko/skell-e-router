@@ -3,7 +3,6 @@
 # Direct integration with Google's Interactions API for Deep Research
 # This bypasses LiteLLM since it doesn't support the Interactions API
 
-import os
 import re
 import time
 from dataclasses import dataclass, field
@@ -12,6 +11,7 @@ from typing import Callable, Generator, Any
 import requests
 
 from .errors import _redact_keys, call_provider, provider_error, safe_iterator
+from .utils import resolve_secret
 
 try:
     from google import genai
@@ -149,24 +149,22 @@ def _check_genai_available():
         )
 
 
-def _check_api_key(config: dict | None = None):
-    """Ensure GEMINI_API_KEY is available via config or environment."""
-    if config and "gemini_api_key" in config:
-        return
-    if "GEMINI_API_KEY" not in os.environ:
+def _check_api_key(config: dict | None = None) -> str:
+    """Return the Gemini API key, or raise MISSING_API_KEY."""
+    api_key = resolve_secret("GEMINI_API_KEY", config)
+    if not api_key:
         raise DeepResearchError(
             code="MISSING_API_KEY",
-            message="GEMINI_API_KEY environment variable is required for Deep Research"
+            message="GEMINI_API_KEY is required for Deep Research"
         )
+    return api_key
 
 
 def _get_client(config: dict | None = None) -> "genai.Client":
     """Create and return a Google GenAI client."""
     _check_genai_available()
-    _check_api_key(config)
-    if config and "gemini_api_key" in config:
-        return call_provider(lambda: genai.Client(api_key=config["gemini_api_key"]), DeepResearchError)
-    return call_provider(lambda: genai.Client(), DeepResearchError)
+    api_key = _check_api_key(config)
+    return call_provider(lambda: genai.Client(api_key=api_key), DeepResearchError)
 
 
 def _extract_usage(interaction) -> DeepResearchUsage | None:

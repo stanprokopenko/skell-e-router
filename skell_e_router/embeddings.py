@@ -439,7 +439,6 @@ def get_embedding(
         transport_model = "openai/" + embedding_model.name.split("/", 1)[1]
         extra_kwargs["api_base"] = "https://generativelanguage.googleapis.com/v1beta/openai/"
         # Do not let the OpenAI adapter fall back to an OpenAI credential.
-        api_key = api_key or os.environ.get("GEMINI_API_KEY")
         if not api_key:
             raise RouterError(code="MISSING_ENV", message="Gemini API key is required for literal text embeddings")
         extra_kwargs["allowed_openai_params"] = ["dimensions"]

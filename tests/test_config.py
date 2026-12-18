@@ -63,17 +63,17 @@ class TestResolveApiKey:
         model = _make_model("openai")
         assert _resolve_api_key(model, {"openai_api_key": "sk-123"}) == "sk-123"
 
-    def test_returns_none_when_config_is_none(self):
+    @pytest.mark.parametrize("config", [None, {}, {"gemini_api_key": "x"}])
+    def test_returns_env_key_when_config_lacks_it(self, config):
         model = _make_model("openai")
-        assert _resolve_api_key(model, None) is None
+        with patch.dict(os.environ, {"OPENAI_API_KEY": "sk-env"}, clear=True):
+            assert _resolve_api_key(model, config) == "sk-env"
 
-    def test_returns_none_when_config_is_empty(self):
+    @pytest.mark.parametrize("config", [None, {}, {"gemini_api_key": "x"}])
+    def test_returns_none_when_key_is_nowhere(self, config):
         model = _make_model("openai")
-        assert _resolve_api_key(model, {}) is None
-
-    def test_returns_none_when_provider_key_missing_from_config(self):
-        model = _make_model("openai")
-        assert _resolve_api_key(model, {"gemini_api_key": "x"}) is None
+        with patch.dict(os.environ, {}, clear=True):
+            assert _resolve_api_key(model, config) is None
 
     @pytest.mark.parametrize("provider,config_key", [
         ("openai", "openai_api_key"),
@@ -250,18 +250,17 @@ class TestAskAiWithConfig:
         assert call_kwargs.kwargs.get("api_key") == FAKE_OPENAI_KEY
 
     @patch("skell_e_router.utils.litellm")
-    def test_no_api_key_without_config(self, mock_litellm):
+    def test_env_key_is_passed_explicitly_without_config(self, mock_litellm):
         mock_litellm.completion.return_value = _make_litellm_response()
         mock_litellm.drop_params = True
 
-        # Need env vars when no config
         env = {k: "v" for k in PROVIDER_ENV_KEY.values()}
+        env["OPENAI_API_KEY"] = "sk-env"
         with patch.dict(os.environ, env, clear=False):
             ask_ai("gpt-5", "Hi")
 
-        call_kwargs = mock_litellm.completion.call_args
-        # api_key should not be in the call at all
-        assert "api_key" not in call_kwargs.kwargs
+        # LiteLLM gets the key from the router, never from its own env lookup.
+        assert mock_litellm.completion.call_args.kwargs["api_key"] == "sk-env"
 
     @patch("skell_e_router.utils.litellm")
     def test_only_provider_key_needed(self, mock_litellm):
@@ -361,10 +360,10 @@ class TestDeepResearchGetClient:
     @patch("skell_e_router.gemini_deep_research.genai")
     @patch("skell_e_router.gemini_deep_research.GENAI_AVAILABLE", True)
     @patch.dict(os.environ, {"GEMINI_API_KEY": "x"}, clear=False)
-    def test_no_api_key_arg_without_config(self, mock_genai):
+    def test_env_key_is_passed_explicitly_without_config(self, mock_genai):
         mock_genai.Client.return_value = MagicMock()
         dr_get_client(config=None)
-        mock_genai.Client.assert_called_once_with()
+        mock_genai.Client.assert_called_once_with(api_key="x")
 
 
 # ---------------------------------------------------------------------------

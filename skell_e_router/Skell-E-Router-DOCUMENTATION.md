@@ -42,7 +42,19 @@ result = ask_deep_research(
 )
 ```
 
-When `config` is provided, those keys are used directly instead of reading from environment variables. When `config` is `None` (the default), the existing env var behavior applies — nothing changes for existing callers.
+A key in `config` is used directly. A key that `config` lacks, or any key when `config` is `None`, comes from the lookup below.
+
+### Lookup order
+
+For each key the router tries, in order:
+
+1. The `config` dictionary passed to the call.
+2. The environment variable.
+3. 1Password, by running `op read "op://Stan Dev Secrets/<NAME>/credential"`. This step runs only where `OP_SERVICE_ACCOUNT_TOKEN` is set and the `op` CLI is on `PATH`. Everywhere else the router stops at step 2 and never starts `op`. The first read of a key takes about 1.5 seconds, and the router keeps the value until the process exits.
+
+The router always passes the key it found to the provider, so LiteLLM and the provider SDKs never do their own environment lookup.
+
+`resolve_secret("NAME", config=None)` runs the same lookup for any variable name and returns `None` when nothing has it.
 
 **Config key names** are the lowercase form of the environment variable:
 
@@ -394,7 +406,7 @@ The image transport is available in version 3.42.0. On November 4, 2026, Jev 1.1
 
 `jev` and `jev-1.13.0` resolve to the pinned version `jev-1.13.0`. `jev-1.14.0` (router 3.53.0 and later) pins Jev 1.14, the first version that answers box questions. `jev-latest` sends that alias to the provider and can change behavior when TypeSafe updates it; on 2026-11-21 it pointed to `jev-1.14.0`. Any other id raises `INVALID_MODEL` before a request is sent, so each new Jev version needs a router release that adds it to `CLASSIFICATION_MODEL_CONFIG`. `resolve_classification_alias()` exposes the selected model metadata, including `question_types`, which lists `box` only for `jev-1.14.0` and `jev-latest`. The router does not enforce that list. Jev's current documented limits are 64,000 tokens for state plus all questions, and 32,000 for state plus the longest question. The provider enforces these limits with its own tokenizer.
 
-Set `TYPESAFE_API_KEY` or supply `config={"typesafe_api_key": key}`. Supplying a config dictionary makes it the credential source; an absent or empty key in that dictionary does not fall back to the environment. No key, state or raw provider error body appears in controlled error messages. HTTP redirects are disabled. Timeout applies to each attempt, with up to `max_attempts` attempts for retryable failures and the shared Retry-After policy. `max_attempts` is a positive integer, defaults to 3, and includes the first request. Set it to 1 when your application owns retries, cancellation and request accounting. Concurrent calls have independent retry policies. Authentication and invalid requests are not retried. Classification transport errors include a boolean `details["retryable"]`. Retryable errors with a valid numeric Retry-After of at most 120 seconds also include `details["retry_after_seconds"]`, so an application that owns retries can respect the provider cooldown. Raw headers and response bodies remain private.
+Set `TYPESAFE_API_KEY` or supply `config={"typesafe_api_key": key}`. Supplying a config dictionary makes it the credential source; an absent or empty key in that dictionary does not fall back to the environment or 1Password. No key, state or raw provider error body appears in controlled error messages. HTTP redirects are disabled. Timeout applies to each attempt, with up to `max_attempts` attempts for retryable failures and the shared Retry-After policy. `max_attempts` is a positive integer, defaults to 3, and includes the first request. Set it to 1 when your application owns retries, cancellation and request accounting. Concurrent calls have independent retry policies. Authentication and invalid requests are not retried. Classification transport errors include a boolean `details["retryable"]`. Retryable errors with a valid numeric Retry-After of at most 120 seconds also include `details["retry_after_seconds"]`, so an application that owns retries can respect the provider cooldown. Raw headers and response bodies remain private.
 
 | Response field | Meaning |
 | --- | --- |
@@ -889,7 +901,7 @@ The Gemini Deep Research Agent autonomously plans, executes, and synthesizes mul
 **Key characteristics:**
 - Research tasks take **several minutes** (up to 60 min max)
 - Uses Google's Interactions API (not LiteLLM)
-- Requires `GEMINI_API_KEY` (via environment variable or `config`)
+- Requires `GEMINI_API_KEY` (via `config`, environment variable or 1Password)
 
 ### Basic Usage
 
@@ -1068,7 +1080,7 @@ The router automatically handles transient streaming errors (like `gateway_timeo
 | `STREAM_FAILED` | Stream failed after exhausting reconnection attempts |
 | `STREAM_ERROR` | Non-retryable streaming error |
 | `PROVIDER_ERROR` | API error from Gemini (may be transient) |
-| `MISSING_API_KEY` | GEMINI_API_KEY not set (via env or `config`) |
+| `MISSING_API_KEY` | GEMINI_API_KEY not found (in `config`, env or 1Password) |
 | `MISSING_DEPENDENCY` | google-genai package not installed |
 
 **Note:** `PROVIDER_ERROR` can occur occasionally due to transient API issues. Implement retry logic if needed:

@@ -1,5 +1,22 @@
 # Changelog
 
+## 3.60.0 - 2026-12-17
+
+The router can read its keys from 1Password, so a script keeps working after the Windows variable is removed.
+
+- **New:** every key lookup goes through one function, `resolve_secret(name, config=None)`. It tries the `config` dictionary, then the environment variable, then `op read "op://Stan Dev Secrets/<NAME>/credential"`. `ask_ai`, `upload_file`, `get_embedding`, `generate_image`, Deep Research, `classify` and `check_environment_variables` all use it. The package exports it for scripts that need a key the router does not use itself.
+- **New:** the 1Password step runs only where `OP_SERVICE_ACCOUNT_TOKEN` is set and the `op` CLI is on `PATH`. Cloud Run and machines without the agent sign-in never start `op`, so nothing changes there. The router looks for `op` in absolute `PATH` folders only, never the current folder, starts it without a window and gives it 10 seconds. A value read from 1Password is kept until the process exits. A failed read is tried again after 60 seconds.
+- **Changed:** the router always hands the key to the provider. Until now it passed no key for most providers and LiteLLM read the environment variable by itself, which cannot see 1Password. Deep Research now builds its Google client with the key the router found, where it used to let the SDK read the environment.
+- **Changed:** a key that is present in `config` but empty no longer counts as supplied. The lookup moves on to the environment and 1Password. `classify()` keeps its rule: when a `config` dictionary is passed, it is the only source.
+- **Changed:** `MISSING_ENV` messages now say the key was not found in config, the environment or 1Password. Codes and `details` are the same.
+- **Tests:** `tests/conftest.py` removes real provider keys from the test process before any test runs and hides `op`. A failing assertion printed a live key during this work, which is why.
+
+The first call for each key costs about 1.5 seconds once the variable is gone, measured on Stan's PC. `META_API_KEY` has no vault item, so Meta models raise `MISSING_ENV` when that variable is removed.
+
+Verified without network calls: 61 new tests in `tests/test_secret_resolver.py` cover the order, the cache, the `op` command line, and each key reader with the variables gone. 1,869 tests under `tests/` pass. The 2 that fail are the `test_luna_limit_reaches_chat_http[True-*]` tests already listed in [tasks](docs/TASKS.md).
+
+Verified with real calls on 2026-12-17, from a child process with every provider variable removed: OpenAI, Gemini and Claude on both routes, Groq, xAI, DeepInfra, OpenRouter, Moonshot, three embeddings, a Gemini upload, the Deep Research client and a Jev classify. All 16 succeeded with keys read from 1Password, and Meta raised `MISSING_ENV` as expected. Under one cent. The installed 3.59.1 failed the same script at the first call. Evidence: `.agent-scratch/2026-12-17-secret-resolver/live-repo.json`.
+
 ## 3.59.1 - 2026-12-15
 
 Use 3.59.1 for OpenAI audio. In 3.59.0 a malformed message with a single audio object in place of the content list could still send the recording as text.

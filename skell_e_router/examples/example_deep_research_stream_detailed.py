@@ -18,6 +18,7 @@ from datetime import datetime
 from skell_e_router import (
     ask_deep_research,
     DeepResearchError,
+    resolve_secret,
 )
 
 # Output directory for saved files
@@ -153,8 +154,8 @@ def run_detailed_streaming_research(query: str):
 # --------------
 
 if __name__ == "__main__":
-    if "GEMINI_API_KEY" not in os.environ:
-        print("ERROR: GEMINI_API_KEY environment variable is not set.")
+    if not resolve_secret("GEMINI_API_KEY"):
+        print("ERROR: GEMINI_API_KEY was not found in the environment or 1Password.")
         print("Please set it before running this example:")
         print("  export GEMINI_API_KEY='your-api-key'  # Linux/Mac")
         print("  set GEMINI_API_KEY=your-api-key      # Windows CMD")

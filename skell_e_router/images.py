@@ -319,11 +319,9 @@ def _sniff_format(data: bytes, fallback: str) -> str:
 
 
 def _resolve_image_key(model: ImageModel, config: dict | None) -> str:
-    """Resolve the provider API key from `config` then the environment."""
+    """Resolve the provider API key, or raise MISSING_ENV."""
     env_key = PROVIDER_ENV_KEY.get(model.provider)
     api_key = _resolve_api_key(model, config)
-    if not api_key and env_key:
-        api_key = os.environ.get(env_key)
     if not api_key:
         raise RouterError(
             code="MISSING_ENV",

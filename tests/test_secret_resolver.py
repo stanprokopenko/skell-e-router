@@ -1,0 +1,362 @@
+"""Key lookup order: config dict, then the process environment, then 1Password.
+
+No test here reads the real vault. `vault` swaps the `op` subprocess for a
+recorder, and conftest's autouse fixture hides `op` from every other test.
+"""
+
+import os
+import subprocess
+import sys
+import threading
+from unittest.mock import MagicMock, patch
+
+import pytest
+
+from skell_e_router import classification, utils
+from skell_e_router.embeddings import get_embedding
+from skell_e_router.gemini_deep_research import DeepResearchError, _get_client as dr_get_client
+from skell_e_router.images import _resolve_image_key, resolve_image_alias
+from skell_e_router.utils import (
+    PROVIDER_ENV_KEY,
+    REQUIRED_ENV_KEYS,
+    RouterError,
+    _ask_ai_direct_anthropic,
+    _ask_ai_direct_gemini,
+    _check_provider_key,
+    _find_op as real_find_op,  # bound at import, before conftest replaces it
+    _resolve_api_key,
+    ask_ai,
+    check_environment_variables,
+    resolve_model_alias,
+    resolve_secret,
+    upload_file,
+)
+from tests.helpers import make_litellm_embedding_response
+from tests.test_classification import QUESTIONS, http_response
+
+OP_PATH = r"C:\tools\op.exe"
+
+
+class Vault:
+    """Records `op read` calls and answers them from `items`."""
+
+    def __init__(self):
+        self.calls = []
+        self.items = None  # None: every item exists, with the value "vault-<NAME>"
+        self.error = None
+        self.returncode = 0
+        self._lock = threading.Lock()
+
+    def run(self, args, **kwargs):
+        with self._lock:
+            self.calls.append((args, kwargs))
+        if self.error is not None:
+            raise self.error
+        name = args[-1].split("/")[-2]
+        if self.returncode != 0 or (self.items is not None and name not in self.items):
+            return subprocess.CompletedProcess(args, self.returncode or 1, b"", b"[ERROR] not found")
+        value = f"vault-{name}" if self.items is None else self.items[name]
+        return subprocess.CompletedProcess(args, 0, value.encode(), b"")
+
+    @property
+    def names(self):
+        return [args[-1].split("/")[-2] for args, _ in self.calls]
+
+
+@pytest.fixture
+def vault(monkeypatch):
+    """A machine with the agent sign-in, the `op` CLI and no provider variables."""
+    fake = Vault()
+    monkeypatch.setattr(os, "environ", {"OP_SERVICE_ACCOUNT_TOKEN": "ops_test", "PATH": ""})
+    monkeypatch.setattr(utils, "_find_op", lambda: OP_PATH)
+    monkeypatch.setattr(utils.subprocess, "run", fake.run)
+    return fake
+
+
+# ---------------------------------------------------------------------------
+# Order
+# ---------------------------------------------------------------------------
+
+class TestOrder:
+
+    def test_config_wins_and_nothing_else_is_read(self, vault):
+        os.environ["OPENAI_API_KEY"] = "sk-env"
+        assert resolve_secret("OPENAI_API_KEY", {"openai_api_key": "sk-config"}) == "sk-config"
+        assert vault.calls == []
+
+    def test_env_wins_over_1password(self, vault):
+        os.environ["OPENAI_API_KEY"] = "sk-env"
+        assert resolve_secret("OPENAI_API_KEY", {"gemini_api_key": "other"}) == "sk-env"
+        assert vault.calls == []
+
+    def test_1password_is_last(self, vault):
+        assert resolve_secret("OPENAI_API_KEY") == "vault-OPENAI_API_KEY"
+
+    @pytest.mark.parametrize("config", [{"openai_api_key": ""}, {"openai_api_key": None}, {}])
+    def test_empty_config_value_falls_through(self, vault, config):
+        os.environ["OPENAI_API_KEY"] = "sk-env"
+        assert resolve_secret("OPENAI_API_KEY", config) == "sk-env"
+
+    def test_empty_env_value_falls_through(self, vault):
+        os.environ["OPENAI_API_KEY"] = ""
+        assert resolve_secret("OPENAI_API_KEY") == "vault-OPENAI_API_KEY"
+
+    def test_none_when_nowhere(self, vault):
+        vault.items = {}
+        assert resolve_secret("OPENAI_API_KEY") is None
+
+
+# ---------------------------------------------------------------------------
+# The 1Password step
+# ---------------------------------------------------------------------------
+
+class TestOpRead:
+
+    def test_command(self, vault):
+        resolve_secret("GROQ_API_KEY")
+        (args, kwargs), = vault.calls
+        assert args == [OP_PATH, "read", "--no-newline", "op://Stan Dev Secrets/GROQ_API_KEY/credential"]
+        assert kwargs["stdin"] is subprocess.DEVNULL
+        assert kwargs["capture_output"] is True
+        assert kwargs["timeout"] == 10
+        assert "shell" not in kwargs
+
+    @pytest.mark.skipif(sys.platform != "win32", reason="Windows console flag")
+    def test_opens_no_window(self, vault):
+        resolve_secret("GROQ_API_KEY")
+        assert vault.calls[0][1]["creationflags"] == subprocess.CREATE_NO_WINDOW
+
+    def test_trailing_newline_is_stripped(self, vault):
+        vault.items = {"GROQ_API_KEY": "gsk-value\r\n"}
+        assert resolve_secret("GROQ_API_KEY") == "gsk-value"
+
+    def test_one_read_per_name_per_process(self, vault):
+        for _ in range(3):
+            assert resolve_secret("GROQ_API_KEY") == "vault-GROQ_API_KEY"
+        resolve_secret("XAI_API_KEY")
+        assert vault.names == ["GROQ_API_KEY", "XAI_API_KEY"]
+
+    def test_threads_share_one_read(self, vault):
+        results = []
+        threads = [threading.Thread(target=lambda: results.append(resolve_secret("GROQ_API_KEY")))
+                   for _ in range(8)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        assert results == ["vault-GROQ_API_KEY"] * 8
+        assert len(vault.calls) == 1
+
+    def test_miss_is_not_retried_straight_away(self, vault):
+        vault.items = {}
+        assert resolve_secret("META_API_KEY") is None
+        assert resolve_secret("META_API_KEY") is None
+        assert len(vault.calls) == 1
+
+    def test_miss_is_retried_after_the_wait(self, vault, monkeypatch):
+        monkeypatch.setattr(utils, "_OP_MISS_TTL_SECONDS", 0)
+        vault.items = {}
+        assert resolve_secret("META_API_KEY") is None
+        vault.items = {"META_API_KEY": "now-saved"}
+        assert resolve_secret("META_API_KEY") == "now-saved"
+
+    def test_skipped_without_the_service_account_token(self, vault):
+        del os.environ["OP_SERVICE_ACCOUNT_TOKEN"]
+        assert resolve_secret("GROQ_API_KEY") is None
+        assert vault.calls == []
+
+    def test_skipped_when_op_is_not_installed(self, vault, monkeypatch):
+        monkeypatch.setattr(utils, "_find_op", lambda: None)
+        assert resolve_secret("GROQ_API_KEY") is None
+        assert vault.calls == []
+
+    @pytest.mark.parametrize("error", [
+        subprocess.TimeoutExpired(cmd="op", timeout=10),
+        FileNotFoundError("op"),
+        PermissionError("op"),
+    ])
+    def test_failure_to_run_is_a_miss(self, vault, error):
+        vault.error = error
+        assert resolve_secret("GROQ_API_KEY") is None
+
+    def test_nonzero_exit_is_a_miss(self, vault):
+        vault.returncode = 1
+        assert resolve_secret("GROQ_API_KEY") is None
+
+    @pytest.mark.parametrize("name", ["groq_api_key", "A/../B", "A B", "", "-n", "1ABC", "A\n"])
+    def test_odd_names_never_reach_op(self, vault, name):
+        assert resolve_secret(name) is None
+        assert vault.calls == []
+
+    def test_other_tests_cannot_reach_the_vault(self, monkeypatch):
+        """conftest's guard: token present, `op` still hidden."""
+        run = MagicMock()
+        monkeypatch.setattr(utils.subprocess, "run", run)
+        monkeypatch.setenv("OP_SERVICE_ACCOUNT_TOKEN", "ops_test")
+        monkeypatch.delenv("GROQ_API_KEY", raising=False)
+        assert resolve_secret("GROQ_API_KEY") is None
+        run.assert_not_called()
+
+
+class TestFindOp:
+
+    FILENAME = "op.exe" if sys.platform == "win32" else "op"
+
+    def test_finds_op_in_an_absolute_path_folder(self, tmp_path, monkeypatch):
+        (tmp_path / self.FILENAME).write_bytes(b"")
+        monkeypatch.setenv("PATH", os.pathsep.join([str(tmp_path / "empty"), str(tmp_path)]))
+        assert real_find_op() == str(tmp_path / self.FILENAME)
+
+    def test_ignores_the_current_folder(self, tmp_path, monkeypatch):
+        (tmp_path / self.FILENAME).write_bytes(b"")
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setenv("PATH", os.pathsep.join(["", ".", "relative"]))
+        assert real_find_op() is None
+
+    def test_none_without_path(self, monkeypatch):
+        monkeypatch.delenv("PATH", raising=False)
+        assert real_find_op() is None
+
+
+# ---------------------------------------------------------------------------
+# Every key reader, with the variables gone and the key only in 1Password
+# ---------------------------------------------------------------------------
+
+class TestCallSites:
+
+    @pytest.mark.parametrize("provider,name", sorted(PROVIDER_ENV_KEY.items()))
+    def test_every_provider_key_resolves(self, vault, provider, name):
+        model = MagicMock(provider=provider)
+        _check_provider_key(model, None)
+        assert _resolve_api_key(model, None) == f"vault-{name}"
+
+    def test_missing_provider_key_still_raises(self, vault):
+        vault.items = {}
+        with pytest.raises(RouterError) as exc:
+            _check_provider_key(MagicMock(provider="meta"), None)
+        assert exc.value.code == "MISSING_ENV"
+        assert exc.value.details == {"required": "META_API_KEY", "provider": "meta"}
+
+    def test_ask_ai_hands_litellm_the_key(self, vault):
+        with patch("skell_e_router.utils.litellm") as litellm:
+            litellm.completion.return_value = MagicMock()
+            litellm.completion.return_value.choices[0].message.content = "ok"
+            litellm.completion.return_value.choices[0].finish_reason = "stop"
+            ask_ai("gpt-5", "Hi")
+        assert litellm.completion.call_args.kwargs["api_key"] == "vault-OPENAI_API_KEY"
+
+    def test_ask_ai_hands_the_gemini_sdk_the_key(self, vault):
+        seen = {}
+
+        def call(**kwargs):
+            seen.update(kwargs)
+            raise RuntimeError("stop here")
+
+        with patch("skell_e_router.utils._call_gemini_direct", side_effect=call):
+            with pytest.raises(RouterError):
+                ask_ai("gemini-3-flash-preview", "Hi", direct_sdk=True)
+        assert seen["api_key"] == "vault-GEMINI_API_KEY"
+
+    def test_ask_ai_hands_the_anthropic_sdk_the_key(self, vault):
+        seen = {}
+
+        def call(**kwargs):
+            seen.update(kwargs)
+            raise RuntimeError("stop here")
+
+        with patch("skell_e_router.utils._call_anthropic_direct", side_effect=call):
+            with pytest.raises(RouterError):
+                ask_ai("claude-haiku-4-5", "Hi", direct_sdk=True)
+        assert seen["api_key"] == "vault-ANTHROPIC_API_KEY"
+
+    @pytest.mark.parametrize("direct,alias,call_name,name", [
+        (_ask_ai_direct_gemini, "gemini-3-flash-preview", "_call_gemini_direct", "GEMINI_API_KEY"),
+        (_ask_ai_direct_anthropic, "claude-haiku-4-5", "_call_anthropic_direct", "ANTHROPIC_API_KEY"),
+    ])
+    def test_direct_paths_resolve_when_called_without_a_key(self, vault, direct, alias, call_name, name):
+        seen = {}
+
+        def call(**kwargs):
+            seen.update(kwargs)
+            raise RuntimeError("stop here")
+
+        with patch(f"skell_e_router.utils.{call_name}", side_effect=call):
+            with pytest.raises(RouterError):
+                direct(resolve_model_alias(alias), [{"role": "user", "content": "Hi"}], None,
+                       "none", False, None, {})
+        assert seen["api_key"] == f"vault-{name}"
+
+    def test_upload_file(self, vault):
+        with patch("skell_e_router.utils.litellm") as litellm:
+            litellm.create_file.return_value = MagicMock(id="files/abc")
+            upload_file(b"bytes", "video/mp4", wait_until_ready=False)
+        assert litellm.create_file.call_args.kwargs["api_key"] == "vault-GEMINI_API_KEY"
+
+    def test_upload_file_missing_key(self, vault):
+        vault.items = {}
+        with pytest.raises(RouterError) as exc:
+            upload_file(b"bytes", "video/mp4", wait_until_ready=False)
+        assert exc.value.code == "MISSING_ENV"
+
+    def test_image_key(self, vault):
+        assert _resolve_image_key(resolve_image_alias("gpt-image"), None) == "vault-OPENAI_API_KEY"
+
+    def test_image_key_missing(self, vault):
+        vault.items = {}
+        with pytest.raises(RouterError) as exc:
+            _resolve_image_key(resolve_image_alias("gpt-image"), None)
+        assert exc.value.code == "MISSING_ENV"
+
+    @pytest.mark.parametrize("alias,literal_text,name", [
+        ("openai-embedding-3-large", False, "OPENAI_API_KEY"),
+        ("gemini-embedding-2", False, "GEMINI_API_KEY"),
+        ("gemini-embedding-2", True, "GEMINI_API_KEY"),
+    ])
+    def test_embedding_key(self, vault, alias, literal_text, name):
+        with patch("skell_e_router.embeddings.litellm.embedding") as embedding:
+            embedding.return_value = make_litellm_embedding_response()
+            get_embedding(alias, "hello", literal_text=literal_text)
+        assert embedding.call_args.kwargs["api_key"] == f"vault-{name}"
+
+    def test_embedding_missing_key(self, vault):
+        vault.items = {}
+        with pytest.raises(RouterError) as exc:
+            get_embedding("gemini-embedding-2", "hello", literal_text=True)
+        assert exc.value.code == "MISSING_ENV"
+
+    def test_deep_research_client(self, vault):
+        with patch("skell_e_router.gemini_deep_research.genai") as genai, \
+                patch("skell_e_router.gemini_deep_research.GENAI_AVAILABLE", True):
+            dr_get_client(None)
+        genai.Client.assert_called_once_with(api_key="vault-GEMINI_API_KEY")
+
+    def test_deep_research_missing_key(self, vault):
+        vault.items = {}
+        with patch("skell_e_router.gemini_deep_research.GENAI_AVAILABLE", True):
+            with pytest.raises(DeepResearchError) as exc:
+                dr_get_client(None)
+        assert exc.value.code == "MISSING_API_KEY"
+
+    def test_classify_reads_the_vault_without_config(self, vault, monkeypatch):
+        post = MagicMock(return_value=http_response())
+        monkeypatch.setattr(classification.requests, "post", post)
+        classification.classify("jev", {"message": "Refund me"}, QUESTIONS)
+        assert post.call_args.kwargs["headers"] == {"Authorization": "Bearer vault-TYPESAFE_API_KEY"}
+
+    def test_classify_config_dict_stays_the_only_source(self, vault):
+        with pytest.raises(RouterError, match="MISSING_ENV"):
+            classification.classify("jev", {"message": "Refund me"}, QUESTIONS, config={})
+        assert vault.calls == []
+
+    def test_check_environment_variables_passes_from_the_vault(self, vault):
+        assert check_environment_variables() is True
+        assert sorted(vault.names) == sorted(REQUIRED_ENV_KEYS)
+
+    def test_check_environment_variables_names_what_is_missing(self, vault):
+        os.environ["OPENAI_API_KEY"] = "sk-env"
+        vault.items = {"GROQ_API_KEY": "gsk"}
+        with pytest.raises(RouterError) as exc:
+            check_environment_variables(config={"xai_api_key": "xai"})
+        assert exc.value.code == "MISSING_ENV"
+        assert exc.value.details["missing"] == ["GEMINI_API_KEY", "ANTHROPIC_API_KEY", "DEEPINFRA_API_KEY"]
+

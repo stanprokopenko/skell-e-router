@@ -260,6 +260,18 @@ response = ask_ai(
 )
 ```
 
+### Where the router looks for a key
+
+For each key the router tries, in order:
+
+1. The `config` dictionary passed to the call.
+2. The environment variable.
+3. 1Password, by running `op read "op://Stan Dev Secrets/<NAME>/credential"`. This step runs only where `OP_SERVICE_ACCOUNT_TOKEN` is set and the `op` CLI is on `PATH`. Everywhere else the router stops at step 2 and never starts `op`. The first read of a key takes about 1.5 seconds, and the router keeps the value until the process exits.
+
+The router always passes the key it found to the provider, so LiteLLM and the provider SDKs never do their own environment lookup.
+
+`resolve_secret("NAME", config=None)` runs the same lookup for any variable name and returns `None` when nothing has it.
+
 ## Documentation
 
 Version 3.31.1 derives `__version__` from the installed distribution metadata (`importlib.metadata`) instead of a hardcoded literal, which had drifted (3.31.0 reported itself as 3.30.1). Uninstalled source checkouts report `0.0.0+uninstalled`.

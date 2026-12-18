@@ -1,5 +1,13 @@
 # Active Tasks & Deferred Follow-ups
 
+## Keys from 1Password, 2026-12-17
+
+- [x] Released 3.60.0: one lookup, `resolve_secret`, tries config, then the environment, then 1Password, and the router always passes the key to the provider. Real calls passed with every provider variable hidden from the child process. See the [changelog](../CHANGELOG.md).
+- [ ] Security review of 3.60.0 by a fresh lead. The change reads secrets and starts the `op` program.
+- [ ] Solar Sailer must move its locked router to `3.60.0+solar1` ([procedure](../../solar-sailer/editor/server/locked-wheels/README.md), "Change a dependency"). Until then an `npm install` in `solar-sailer/editor` sees a version mismatch and installs `3.59.1+solar1` into the user site, which loads ahead of the shared Python's 3.60.0 and brings back the env-only lookup.
+- [ ] `META_API_KEY` has no item in the vault. Save it before the Windows variable is removed, or Meta models stop working.
+- [ ] `scripts/run_security_tests_offline.py tests` fails about 60 tests in `tests/test_ask_ai_max_attempts.py`, because it blocks the local server those tests call. Plain `pytest` passes them. Let the runner allow loopback connections, or skip that file under it.
+
 ## ask_ai timeout, Gemini minimal effort and Jev image cost, 2026-12-12
 
 - [x] Released 3.57.2: `ask_ai(timeout=N)` reaches every provider path, `reasoning_effort="minimal"` works on `gemini-3.5-flash-lite`, and `classify()` reports cost for image calls. Each was reproduced with a real call first and verified with real calls after ([changelog](../CHANGELOG.md)).

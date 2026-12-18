@@ -8,6 +8,11 @@ import logging
 import time
 import base64
 import mimetypes
+import re
+import subprocess
+import sys
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from collections.abc import Mapping
 from typing import overload, Literal, BinaryIO
@@ -99,6 +104,101 @@ PROVIDER_ENV_KEY = {
     "moonshot": "MOONSHOT_API_KEY",
     "openrouter": "OPENROUTER_API_KEY",
 }
+
+
+# SECRETS
+#---------
+
+# The 1Password vault read as the last lookup step, one item per variable name.
+OP_VAULT = "Stan Dev Secrets"
+_OP_TIMEOUT_SECONDS = 10
+# A failed read is retried after this long, so one network blip does not hide
+# a key for the rest of a long-running process. A successful read is kept.
+_OP_MISS_TTL_SECONDS = 60
+_SECRET_NAME = re.compile(r"[A-Z][A-Z0-9_]*\Z")
+_op_hits: dict[str, str] = {}
+_op_misses: dict[str, float] = {}
+_op_name_locks: dict[str, threading.Lock] = {}
+_op_guard = threading.Lock()
+
+
+def _find_op() -> str | None:
+    """Full path of the 1Password CLI, searching absolute PATH folders only.
+
+    shutil.which and Windows' own program lookup also try the current folder,
+    which would let a file named op.exe in a project directory run instead.
+    """
+    filename = "op.exe" if sys.platform == "win32" else "op"
+    for folder in os.environ.get("PATH", "").split(os.pathsep):
+        folder = folder.strip('"')
+        if not folder or not os.path.isabs(folder):
+            continue
+        candidate = os.path.join(folder, filename)
+        if os.path.isfile(candidate):
+            return candidate
+    return None
+
+
+def _op_read_uncached(name: str) -> str | None:
+    # Only a service account signs in without a prompt. Without its token the
+    # CLI could open a 1Password sign-in window, so the read is skipped.
+    if not os.environ.get("OP_SERVICE_ACCOUNT_TOKEN"):
+        return None
+    op_path = _find_op()
+    if op_path is None:
+        return None
+    try:
+        result = subprocess.run(
+            [op_path, "read", "--no-newline", f"op://{OP_VAULT}/{name}/credential"],
+            stdin=subprocess.DEVNULL, capture_output=True, timeout=_OP_TIMEOUT_SECONDS,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if result.returncode != 0:
+        return None
+    return result.stdout.decode("utf-8", errors="replace").strip() or None
+
+
+def _op_read(name: str) -> str | None:
+    """Read one secret from 1Password, at most once per process per name."""
+    if not _SECRET_NAME.match(name):
+        return None
+    with _op_guard:
+        if name in _op_hits:
+            return _op_hits[name]
+        name_lock = _op_name_locks.setdefault(name, threading.Lock())
+    with name_lock:
+        with _op_guard:
+            if name in _op_hits:
+                return _op_hits[name]
+            missed_at = _op_misses.get(name)
+        if missed_at is not None and time.monotonic() - missed_at < _OP_MISS_TTL_SECONDS:
+            return None
+        value = _op_read_uncached(name)
+        with _op_guard:
+            if value:
+                _op_hits[name] = value
+                _op_misses.pop(name, None)
+            else:
+                _op_misses[name] = time.monotonic()
+        return value
+
+
+def resolve_secret(name: str, config: dict | None = None) -> str | None:
+    """Find a secret by its variable name, e.g. "OPENAI_API_KEY".
+
+    Tries, in order: `config[name.lower()]`, the process environment, then the
+    1Password item of the same name. Returns None when none of them has it.
+    """
+    if config:
+        value = config.get(name.lower())
+        if value:
+            return value
+    value = os.environ.get(name)
+    if value:
+        return value
+    return _op_read(name)
 
 
 # HELPER FUNCTIONS
@@ -390,9 +490,7 @@ def upload_file(
     call returns once the file is ready, waiting up to ``ready_timeout``
     seconds. ``wait_until_ready=False`` returns right after the upload.
     """
-    # Resolve API key: config dict first, then env var
-    config = config or {}
-    api_key = config.get("gemini_api_key") or os.environ.get("GEMINI_API_KEY")
+    api_key = resolve_secret("GEMINI_API_KEY", config)
     if not api_key:
         raise RouterError(
             code="MISSING_ENV",
@@ -492,19 +590,14 @@ def _construct_messages(user_input: str | list[dict], system_message: str = None
 
 
 def _resolve_api_key(ai_model: "AIModel", config: dict | None) -> str | None:
-    """Get the API key for a model's provider from a config dict, if available."""
+    """Get the API key for a model's provider.
+
+    Every call passes this key to the provider explicitly. LiteLLM's own
+    environment lookup cannot see 1Password, and for models with a custom
+    api_base it would pick up OPENAI_API_KEY.
+    """
     env_key = PROVIDER_ENV_KEY.get(ai_model.provider)
-    if config and env_key:
-        key = config.get(env_key.lower())
-        if key:
-            return key
-    # Models with a custom api_base route through LiteLLM's generic "openai/"
-    # provider, so LiteLLM's env fallback would wrongly pick up OPENAI_API_KEY.
-    # Resolve the correct provider key from the environment explicitly.
-    # (getattr: EmbeddingModel instances also pass through here and lack api_base)
-    if getattr(ai_model, "api_base", None) and env_key:
-        return os.environ.get(env_key)
-    return None
+    return resolve_secret(env_key, config) if env_key else None
 
 
 # Classify retryable errors and honor Retry-After when available
@@ -598,44 +691,34 @@ def _retry_after_wait(retry_state) -> float:
     return FALLBACK_WAIT(retry_state)
 
 
-# Checks if required environment variables are set.
-# Keys already supplied via config are skipped.
+# Checks that every required key can be found in config, the environment or
+# 1Password.
 def check_environment_variables(verbosity: str = 'none', config: dict | None = None):
-    config = config or {}
-    missing = []
-    for key in REQUIRED_ENV_KEYS:
-        # If the caller provided this key via config, no env var needed
-        if key.lower() in config:
-            continue
-        if key not in os.environ:
-            if verbosity != 'none':
-                print(f"WARNING: Environment variable '{key}' not set.")
-            missing.append(key)
+    # Threads, because each 1Password read takes about a second and a half.
+    with ThreadPoolExecutor(max_workers=len(REQUIRED_ENV_KEYS)) as pool:
+        found = list(pool.map(lambda key: resolve_secret(key, config), REQUIRED_ENV_KEYS))
+    missing = [key for key, value in zip(REQUIRED_ENV_KEYS, found) if not value]
     if missing:
+        if verbosity != 'none':
+            for key in missing:
+                print(f"WARNING: '{key}' was not found in config, the environment or 1Password.")
         raise RouterError(
             code="MISSING_ENV",
-            message="Required environment variables are not set.",
+            message="Required API keys were not found in config, the environment or 1Password.",
             details={"required": REQUIRED_ENV_KEYS, "missing": missing}
         )
     return True
 
 
 def _check_provider_key(ai_model: "AIModel", config: dict | None = None, verbosity: str = 'none'):
-    """Check that the API key for the given model's provider is available (via config or env)."""
+    """Check that the API key for the given model's provider can be found."""
     env_key = PROVIDER_ENV_KEY.get(ai_model.provider)
     if not env_key:
         return  # Unknown provider, let litellm handle it
 
-    config_key = env_key.lower()
-
-    # If provided in config, we're good
-    if config and config_key in config:
-        return
-
-    # Otherwise, check env var
-    if env_key not in os.environ:
+    if not resolve_secret(env_key, config):
         if verbosity != 'none':
-            print(f"WARNING: Environment variable '{env_key}' not set.")
+            print(f"WARNING: '{env_key}' was not found in config, the environment or 1Password.")
         raise RouterError(
             code="MISSING_ENV",
             message=f"API key for provider '{ai_model.provider}' is not available.",
@@ -1368,9 +1451,8 @@ def _ask_ai_direct_gemini(ai_model: AIModel, messages: list[dict], api_key: str 
                           verbosity: str, rich_response: bool, config: dict | None,
                           kwargs: dict, max_attempts: int | None = None) -> str | AIResponse:
     """Call Gemini via google-genai SDK directly, bypassing LiteLLM for lower latency."""
-    # Resolve API key: explicit > config > env
     if not api_key:
-        api_key = os.environ.get("GEMINI_API_KEY")
+        api_key = resolve_secret("GEMINI_API_KEY", config)
     if not api_key:
         raise RouterError(
             code="MISSING_ENV",
@@ -1439,9 +1521,8 @@ def _ask_ai_direct_anthropic(ai_model: AIModel, messages: list[dict], api_key: s
                              kwargs: dict, enable_caching: bool = False,
                              max_attempts: int | None = None) -> str | AIResponse:
     """Call Anthropic via anthropic SDK directly, bypassing LiteLLM for lower latency."""
-    # Resolve API key: explicit > config > env
     if not api_key:
-        api_key = os.environ.get("ANTHROPIC_API_KEY")
+        api_key = resolve_secret("ANTHROPIC_API_KEY", config)
     if not api_key:
         raise RouterError(
             code="MISSING_ENV",
@@ -1620,7 +1701,6 @@ def ask_ai(model_alias: str, user_input: str | list[dict], system_message: str =
     messages = _construct_messages(user_input, system_message, images=images, audio=audio, files=files, video=video)
     _check_openai_audio(ai_model, model_alias, messages, kwargs.get("extra_body"))
 
-    # Resolve API key from config (None falls back to litellm env var lookup)
     api_key = _resolve_api_key(ai_model, config)
 
     # Direct SDK path for Gemini models (bypasses LiteLLM overhead).

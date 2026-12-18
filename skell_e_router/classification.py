@@ -3,7 +3,6 @@
 import base64
 import binascii
 import math
-import os
 import time
 
 import requests
@@ -12,7 +11,7 @@ from tenacity import Retrying, retry_if_exception, stop_after_attempt
 from .errors import call_provider
 from .model_config import resolve_classification_alias
 from .response import ClassificationResponse
-from .utils import RouterError, _is_retryable_exception, _retry_after_wait, _parse_retry_after_seconds
+from .utils import RouterError, _is_retryable_exception, _retry_after_wait, _parse_retry_after_seconds, resolve_secret
 
 
 _ENDPOINT = "https://api.typesafe.ai/v1/systemone"
@@ -277,7 +276,8 @@ def classify(model: str, state: str | dict | list, questions: dict, *,
         raise RouterError("INVALID_PARAM", "Config must be a dictionary or None.")
     _validate(state, questions)
     _validate_assets(assets)
-    api_key = config.get("typesafe_api_key") if config is not None else os.getenv("TYPESAFE_API_KEY")
+    # A config dict, when given, is the only credential source.
+    api_key = config.get("typesafe_api_key") if config is not None else resolve_secret("TYPESAFE_API_KEY")
     if not isinstance(api_key, str) or not api_key.strip():
         raise RouterError("MISSING_ENV", "TYPESAFE_API_KEY or config typesafe_api_key is required.")
     payload = {"model": selected.name, "state": state, "questions": questions}

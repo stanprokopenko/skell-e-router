@@ -1,7 +1,7 @@
 import importlib.metadata as _metadata
 
 from .response import AIResponse, GeminiFileRef, EmbeddingResponse, ImageResponse, ClassificationResponse
-from .utils import ask_ai, upload_file, resolve_model_alias, check_environment_variables, RouterError
+from .utils import ask_ai, upload_file, resolve_model_alias, check_environment_variables, resolve_secret, RouterError
 from .gemini_deep_research import (
     ask_deep_research,
     deep_research_follow_up,
@@ -34,6 +34,7 @@ __all__ = [
     "upload_file",
     "resolve_model_alias",
     "check_environment_variables",
+    "resolve_secret",
     "RouterError",
     "AIResponse",
     "GeminiFileRef",
