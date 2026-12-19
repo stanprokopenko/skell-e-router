@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.60.3 - 2026-12-18
+
+Vault lookups discard queued and in-flight results after a session change, even when the same token signs back in. Applications can call `clear_vault_cache()` on sign-out and use `vault_retry_at(name)` to avoid restarting the retry window after a failed vault search.
+
 ## 3.60.2 - 2026-12-18
 
 The router no longer contains a vault name.

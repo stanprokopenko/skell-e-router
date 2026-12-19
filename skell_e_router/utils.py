@@ -126,6 +126,7 @@ _op_misses: dict[str, float] = {}
 _op_name_locks: dict[str, threading.Lock] = {}
 _op_guard = threading.Lock()
 _op_scope: bytes | None = None
+_op_generation = 0
 # The vault found for `_op_scope`, or when the search for it last failed.
 _op_vault_id: str | None = None
 _op_vault_missed_at: float | None = None
@@ -214,13 +215,13 @@ def _op_list_only_vault(op_path: str, env: dict[str, str]) -> str | None:
     return vault_id
 
 
-def _op_only_vault(op_path: str, env: dict[str, str]) -> str:
+def _op_only_vault(op_path: str, env: dict[str, str], generation: int) -> str:
     """Search once per scope, however many names wait for the answer, or raise `_NoVault`."""
     global _op_vault_id, _op_vault_missed_at
     scope = _op_scope_in(env)
     with _op_vault_lock:
         with _op_guard:
-            if scope is None or scope != _op_scope:
+            if generation != _op_generation or scope is None or scope != _op_scope or scope != _op_scope_in(os.environ):
                 raise _NoVault
             if _op_vault_id is not None:
                 return _op_vault_id
@@ -230,7 +231,7 @@ def _op_only_vault(op_path: str, env: dict[str, str]) -> str:
         vault_id = _op_list_only_vault(op_path, env)
         with _op_guard:
             # An answer for a sign-in that has since changed is not recorded.
-            if scope != _op_scope or scope != _op_scope_in(os.environ):
+            if generation != _op_generation or scope != _op_scope or scope != _op_scope_in(os.environ):
                 raise _NoVault
             if vault_id is None:
                 _op_vault_missed_at = time.monotonic()
@@ -240,12 +241,10 @@ def _op_only_vault(op_path: str, env: dict[str, str]) -> str:
         return vault_id
 
 
-def _op_read_uncached(name: str, env: dict[str, str] | None = None) -> str | None:
+def _op_read_uncached(name: str, env: dict[str, str], generation: int) -> str | None:
     """Read one item. Raises `_NoVault` when there is no vault to read it from."""
     # Only a service account signs in without a prompt. Without its token the
     # CLI could open a 1Password sign-in window, so the read is skipped.
-    if env is None:
-        env = os.environ.copy()
     if not _SECRET_NAME.fullmatch(name) or not env.get("OP_SERVICE_ACCOUNT_TOKEN"):
         return None
     # A vault name that cannot be right stops here. Falling back to the search
@@ -257,7 +256,7 @@ def _op_read_uncached(name: str, env: dict[str, str] | None = None) -> str | Non
     if op_path is None:
         return None
     if not vault:
-        vault = _op_only_vault(op_path, env)
+        vault = _op_only_vault(op_path, env, generation)
     output = _op_run([op_path, "read", "--no-newline", f"op://{vault}/{name}/credential"], env)
     if output is None:
         return None
@@ -265,11 +264,20 @@ def _op_read_uncached(name: str, env: dict[str, str] | None = None) -> str | Non
 
 
 def _op_forget() -> None:
-    global _op_vault_id, _op_vault_missed_at
+    global _op_generation, _op_vault_id, _op_vault_missed_at
+    _op_generation += 1
     _op_hits.clear()
     _op_misses.clear()
     _op_vault_id = None
     _op_vault_missed_at = None
+
+
+def clear_vault_cache() -> None:
+    """Forget cached vault lookups and retire in-flight reads, even on same-token sign-in."""
+    global _op_scope
+    with _op_guard:
+        _op_scope = None
+        _op_forget()
 
 
 def _reset_op_cache() -> None:
@@ -300,10 +308,13 @@ def _op_read(name: str) -> str | None:
             _op_scope = scope
         if not token:
             return None
+        generation = _op_generation
         name_lock = _op_name_locks.setdefault(name, threading.Lock())
     with name_lock:
         with _op_guard:
-            if scope != _op_scope:
+            # A waiting caller can be the first to notice a sign-out or a
+            # different vault. Check before returning even a cached value.
+            if generation != _op_generation or scope != _op_scope or scope != _op_scope_in(os.environ):
                 return None
             if name in _op_hits:
                 return _op_hits[name]
@@ -319,12 +330,12 @@ def _op_read(name: str) -> str | None:
         else:
             env.pop(_OP_VAULT_ENV, None)
         try:
-            value = _op_read_uncached(name, env)
+            value = _op_read_uncached(name, env, generation)
         except _NoVault:
             # Not a miss for this name: the vault search has its own retry clock.
             return None
         with _op_guard:
-            if scope != _op_scope or scope != _op_scope_in(os.environ):
+            if generation != _op_generation or scope != _op_scope or scope != _op_scope_in(os.environ):
                 return None
             if value:
                 _op_hits[name] = value
@@ -332,6 +343,15 @@ def _op_read(name: str) -> str | None:
             else:
                 _op_misses[name] = time.monotonic()
         return value
+
+
+def vault_retry_at(name: str) -> float | None:
+    """Monotonic deadline for a cached item or discovery miss, without starting a lookup."""
+    with _op_guard:
+        if _op_scope is None or _op_scope != _op_scope_in(os.environ):
+            return None
+        missed_at = max((t for t in (_op_misses.get(name), _op_vault_missed_at) if t is not None), default=None)
+        return None if missed_at is None else missed_at + _OP_MISS_TTL_SECONDS
 
 
 def resolve_secret(name: str, config: dict | None = None) -> str | None:

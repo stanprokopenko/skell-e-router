@@ -60,6 +60,8 @@ The router always passes the key it found to the provider, so LiteLLM and the pr
 
 `resolve_secret("NAME", config=None)` runs the same lookup for any variable name and returns `None` when nothing has it.
 
+Call `clear_vault_cache()` on sign-out to forget vault results and discard outstanding reads. `vault_retry_at(name)` returns the retry deadline on the Python `time.monotonic()` clock for a cached item or vault search failure, or `None` without a cached failure. Neither function starts a lookup.
+
 **Config key names** are the lowercase form of the environment variable:
 
 | Config Key | Environment Variable |

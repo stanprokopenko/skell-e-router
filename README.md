@@ -276,6 +276,8 @@ The router always passes the key it found to the provider, so LiteLLM and the pr
 
 `resolve_secret("NAME", config=None)` runs the same lookup for any variable name and returns `None` when nothing has it.
 
+Call `clear_vault_cache()` on sign-out to forget vault results and discard outstanding reads. `vault_retry_at(name)` returns the retry deadline on the Python `time.monotonic()` clock for a cached item or vault search failure, or `None` without a cached failure. Neither function starts a lookup.
+
 ## Documentation
 
 Version 3.31.1 derives `__version__` from the installed distribution metadata (`importlib.metadata`) instead of a hardcoded literal, which had drifted (3.31.0 reported itself as 3.30.1). Uninstalled source checkouts report `0.0.0+uninstalled`.

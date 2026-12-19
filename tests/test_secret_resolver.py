@@ -205,6 +205,96 @@ class TestOpRead:
         assert len(vault.reads) == 4
         assert len(vault.lists) == 2
 
+    @pytest.mark.parametrize("variable", ["OP_SERVICE_ACCOUNT_TOKEN", VAULT_ENV])
+    def test_scope_changed_while_waiting_for_cached_key(self, vault, monkeypatch, variable):
+        name = "GROQ_API_KEY"
+        assert resolve_secret(name) == "vault-GROQ_API_KEY"
+        # Model a change just before the caller acquires the per-name lock,
+        # with no intervening lookup to update the router's cached scope.
+        lock = MagicMock()
+        lock.__enter__.side_effect = lambda: os.environ.update({variable: "changed"})
+        monkeypatch.setitem(utils._op_name_locks, name, lock)
+        assert resolve_secret(name) is None
+        assert len(vault.reads) == 1
+
+    def test_retry_deadline_follows_discovery_then_individual_item(self, vault, clock):
+        name = "GROQ_API_KEY"
+        retry = skell_e_router.vault_retry_at
+        assert retry(name) is None
+        vault.vaults = []
+        assert resolve_secret("XAI_API_KEY") is None
+        clock.now += 59
+        assert resolve_secret(name) is None
+        assert retry(name) == clock.now + 1
+        clock.now += 1
+        vault.vaults = [{"id": VAULT_ID}]
+        vault.items = {}
+        assert resolve_secret(name) is None
+        assert retry(name) == clock.now + 60
+        assert retry("XAI_API_KEY") is None
+        os.environ[VAULT_ENV] = "changed"
+        assert retry(name) is None
+        assert len(vault.lists) == 2
+        assert len(vault.reads) == 1
+
+    @pytest.mark.parametrize("stage", ["vault", "read"])
+    def test_live_clear_retires_old_session_even_after_same_token_signin(self, vault, monkeypatch, stage):
+        entered, release = threading.Event(), threading.Event()
+        old = []
+        name = "GROQ_API_KEY"
+
+        def pause(args, **kwargs):
+            answer = vault.run(args, **kwargs)
+            if args[1] == stage and not entered.is_set():
+                entered.set()
+                assert release.wait(10)
+            return answer
+
+        monkeypatch.setattr(utils.subprocess, "run", pause)
+        worker = threading.Thread(target=lambda: old.append(resolve_secret(name)))
+        worker.start()
+        try:
+            assert entered.wait(5)
+            skell_e_router.clear_vault_cache()
+            # A lookup for a different item restores the same token scope.
+            # Its search waits behind discovery, so establish the scope via
+            # a failed CLI lookup that needs no discovery lock.
+            with monkeypatch.context() as m:
+                m.setattr(utils, "_find_op", lambda: None)
+                assert resolve_secret("XAI_API_KEY") is None
+            vault.vaults = [{"id": OTHER_VAULT_ID}]
+            vault.items = {name: "fresh"}
+        finally:
+            release.set()
+            worker.join(5)
+        assert old == [None]
+        assert resolve_secret(name) == "fresh"
+        assert vault.references[-1] == f"op://{OTHER_VAULT_ID}/{name}/credential"
+
+    def test_old_waiter_cannot_start_discovery_for_a_new_session(self, vault, monkeypatch):
+        # Switch sessions while the old reader is waiting for the search lock.
+        def switch():
+            skell_e_router.clear_vault_cache()
+            with monkeypatch.context() as m:
+                m.setattr(utils, "_find_op", lambda: None)
+                assert resolve_secret("XAI_API_KEY") is None
+
+        lock = MagicMock()
+        lock.__enter__.side_effect = switch
+        monkeypatch.setattr(utils, "_op_vault_lock", lock)
+        assert resolve_secret("GROQ_API_KEY") is None
+        assert not vault.calls
+
+    def test_expired_item_miss_cannot_hide_a_newer_discovery_miss(self, vault, clock, monkeypatch):
+        name = "GROQ_API_KEY"
+        with monkeypatch.context() as m:
+            m.setattr(utils, "_find_op", lambda: None)
+            assert resolve_secret(name) is None
+        clock.now += 61
+        vault.vaults = []
+        assert resolve_secret(name) is None
+        assert skell_e_router.vault_retry_at(name) == clock.now + 60
+
     def test_account_changed_during_read(self, vault, monkeypatch):
         def switch(args, **kwargs):
             if args[1] == "read":
