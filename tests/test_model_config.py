@@ -99,6 +99,7 @@ class TestModelConfig:
         "gpt-6.1-terra", "gpt-6.1-sol", "gpt-6-astra", "gpt-6-sol", "gpt-6-luna", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna",
         "gpt-5.5", "gpt-5.4-mini", "gpt-5.4-nano",
         "gpt-5.3-codex", "gpt-5", "gpt-4o", "o3", "o1",
+        "gemini-helium", "gemini-4-helium",
         "gemini-4-neon", "gemini-4-hydrogen", "gemini-4-carbon", "gemini-4-argon", "gemini-3.8-flash", "gemini-3.7-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite",
         "gemini-3.5-flash", "gemini-2.5-pro", "gemini-2.5-flash",
         "gemini-3.1-flash-lite", "gemini-3.1-flash-lite-preview",
@@ -169,7 +170,7 @@ class TestModelConfig:
     @pytest.mark.parametrize("alias", [
         "gemini-2.5-pro", "gemini-2.5-flash", "gemini-2.5-flash-lite",
         "gemini-3-flash-preview", "gemini-3-pro-preview", "gemini-4-argon", "gemini-4-carbon",
-        "gemini-4-hydrogen", "gemini-4-neon",
+        "gemini-4-hydrogen", "gemini-4-neon", "gemini-helium", "gemini-4-helium",
         "nano-banana-3",
     ])
     def test_gemini_models_have_safety_settings(self, alias):
@@ -281,6 +282,24 @@ class TestModelConfig:
         model = MODEL_CONFIG["gemini/gemini-3-pro-image"]
         assert model.name == "gemini/gemini-3-pro-image"
 
+    def test_gemini_helium_config(self):
+        """gemini-helium: GA successor to gemini-4-hydrogen, direct SDK, thinking_level minimal/low/medium/high/xhigh, $1.50/$7.50 flat."""
+        from skell_e_router.gemini_direct import _PRICING
+        model = MODEL_CONFIG["gemini-helium"]
+        assert model.name == "gemini/gemini-helium"
+        assert model.provider == "gemini"
+        assert model.supports_thinking is True
+        assert model.use_direct_sdk is True
+        assert "reasoning_effort" in model.supported_params
+        assert "budget_tokens" not in model.supported_params
+        assert model.accepted_reasoning_efforts == {"minimal", "low", "medium", "high", "xhigh"}
+        assert _PRICING["gemini-helium"] == {"input": 1.50, "output": 7.50, "cached_input": 0.075}
+
+    def test_gemini_4_helium_is_an_alias_for_gemini_helium(self):
+        """Google's API answers gemini-4-helium with gemini-helium; the router sends the documented id."""
+        assert MODEL_CONFIG["gemini-4-helium"] is MODEL_CONFIG["gemini-helium"]
+        assert MODEL_CONFIG["gemini/gemini-helium"] is MODEL_CONFIG["gemini-helium"]
+
     def test_gemini_4_neon_config(self):
         """gemini-4-neon: GA, paid tier, direct SDK, thinking_level low/medium/high/xhigh (no minimal, cannot disable), $3/$15 flat."""
         from skell_e_router.gemini_direct import _PRICING
@@ -308,7 +327,7 @@ class TestModelConfig:
         assert _PRICING["gemini-4-hydrogen"] == {"input": 1.50, "output": 7.50, "cached_input": 0.075}
 
     def test_gemini_4_carbon_config(self):
-        """gemini-4-carbon: stable flagship, direct SDK, thinking_level low/medium/high (no minimal, cannot disable), $2/$10 launch pricing."""
+        """gemini-4-carbon: stable flagship, direct SDK, thinking_level low/medium/high (no minimal, cannot disable), $4/$20 since 2026-12-01."""
         from skell_e_router.gemini_direct import _PRICING
         model = MODEL_CONFIG["gemini-4-carbon"]
         assert model.name == "gemini/gemini-4-carbon"
@@ -318,10 +337,10 @@ class TestModelConfig:
         assert "reasoning_effort" in model.supported_params
         assert "budget_tokens" not in model.supported_params
         assert model.accepted_reasoning_efforts == {"low", "medium", "high"}
-        assert _PRICING["gemini-4-carbon"] == {"input": 2.00, "output": 10.00, "cached_input": 0.10}
+        assert _PRICING["gemini-4-carbon"] == {"input": 4.00, "output": 20.00, "cached_input": 0.20}
 
     def test_gemini_4_argon_config(self):
-        """gemini-4-argon: flagship GA model, direct SDK, thinking_level low/medium/high (no minimal, cannot disable), $2/$10 launch pricing."""
+        """gemini-4-argon: deprecated, answered by gemini-4-carbon at Carbon rates since 2026-12-15; direct SDK, thinking_level low/medium/high."""
         from skell_e_router.gemini_direct import _PRICING
         model = MODEL_CONFIG["gemini-4-argon"]
         assert model.name == "gemini/gemini-4-argon"
@@ -331,7 +350,7 @@ class TestModelConfig:
         assert "reasoning_effort" in model.supported_params
         assert "budget_tokens" not in model.supported_params
         assert model.accepted_reasoning_efforts == {"low", "medium", "high"}
-        assert _PRICING["gemini-4-argon"] == {"input": 2.00, "output": 10.00, "cached_input": 0.10}
+        assert _PRICING["gemini-4-argon"] == _PRICING["gemini-4-carbon"]
 
     def test_gemini_3_8_flash_config(self):
         """gemini-3.8-flash: GA flash model, direct SDK, thinking_level low/medium/high only ("minimal" returns 400)."""

@@ -319,6 +319,24 @@ MODEL_CONFIG = {
     # Note: web_search_options enables Google Search Grounding for real-time web search
     # Example: web_search_options={"search_context_size": "high"}  # Options: "low", "medium", "high"
 
+    # gemini-helium: GA, released 2026-12-18 (confirmed live 2026-12-19 via models.get and
+    # generateContent). Google's docs give the id without the "4"; the API also answers
+    # "gemini-4-helium" and reports modelVersion gemini-helium, so that name is an alias below.
+    # Google lists it with the Gemini 4 models as the successor to gemini-4-hydrogen, at the same
+    # price, with a free tier. 1M context shared by input, thinking and output; 65,536 max output
+    # (long decode up to 1M not wired here). thinking_level minimal/low/medium/high/xhigh, default
+    # high. "minimal" is near-off: 10 of 12 live calls reported no thinking tokens, 2 reported
+    # about 60.
+    # Sampling params accepted. Implicit caching only. $1.50/$7.50/$0.075 per 1M, flat, no launch
+    # discount. https://ai.google.dev/gemini-api/docs/models/gemini-helium
+    "gemini-helium": AIModel(
+        name="gemini/gemini-helium",
+        provider="gemini",
+        supports_thinking=True,
+        supported_params={"temperature", "top_p", "top_k", "stop", "max_tokens", "reasoning_effort", "stream", "tools", "tool_choice", "candidate_count", "safety_settings", "web_search_options"},
+        accepted_reasoning_efforts={"minimal", "low", "medium", "high", "xhigh"},
+        use_direct_sdk=True,
+    ),
     # gemini-4-neon: GA, released 2026-11-18 (confirmed live the same day via models.get and
     # generateContent). Paid tier only. Google places it between gemini-4-hydrogen and
     # gemini-4-carbon, for high-frequency complex tasks. 1M context shared by input, thinking and
@@ -354,8 +372,8 @@ MODEL_CONFIG = {
     # announced 2026-10-28). Google's strongest reasoning model, aimed at software engineering.
     # Same API surface and launch pricing as gemini-4-argon: 1M context shared by input, thinking
     # and output; 65,536 max output; thinking_level low/medium/high, default medium, cannot be
-    # turned off; sampling params accepted but ignored; implicit caching only. $2/$10/$0.10 per 1M
-    # through 2026-11-30, doubling on 2026-12-01. https://ai.google.dev/gemini-api/docs/models/gemini-4-carbon
+    # turned off; sampling params accepted but ignored; implicit caching only. $4/$20/$0.20 per 1M
+    # since 2026-12-01 ($2/$10/$0.10 at launch). https://ai.google.dev/gemini-api/docs/models/gemini-4-carbon
     "gemini-4-carbon": AIModel(
         name="gemini/gemini-4-carbon",
         provider="gemini",
@@ -364,12 +382,16 @@ MODEL_CONFIG = {
         accepted_reasoning_efforts={"low", "medium", "high"},
         use_direct_sdk=True,
     ),
+    # Deprecated by Google: since 2026-12-15 requests from existing projects are answered by
+    # gemini-4-carbon at Carbon rates ($4/$20/$0.20 per 1M; confirmed live 2026-12-19, modelVersion
+    # gemini-4-carbon), and new projects cannot call it. Use gemini-4-carbon.
+    # https://ai.google.dev/gemini-api/docs/deprecations
     # gemini-4-argon: GA (stable) October 13, 2026. Google's flagship reasoning model, paid tier only.
     # 1M context shared by input, thinking and output; 65,536 max output (long decode up to 1M via
     # the Interactions API, not wired here). thinking_level low/medium/high, default medium, cannot be
     # turned off. Google ignores temperature/top_p/top_k (accepted, no effect). No explicit caching;
-    # implicit cache hits bill at the cached_input rate. $2/$10/$0.10 per 1M through 2026-11-30,
-    # doubling on 2026-12-01. https://ai.google.dev/gemini-api/docs/models/gemini-4-argon
+    # implicit cache hits bill at the cached_input rate. $2/$10/$0.10 per 1M at launch.
+    # https://ai.google.dev/gemini-api/docs/models/gemini-4-argon
     "gemini-4-argon": AIModel(
         name="gemini/gemini-4-argon",
         provider="gemini",
@@ -936,6 +958,7 @@ MODEL_CONFIG["gemini/gemini-2.5-flash"] = MODEL_CONFIG["gemini-3.5-flash-lite"]
 MODEL_CONFIG["gemini-3-pro-preview"] = MODEL_CONFIG["gemini-3.1-pro-preview"]  # Gemini 3 Pro discontinued March 9, 2026
 MODEL_CONFIG["gemini-3.1-flash-lite-preview"] = MODEL_CONFIG["gemini-3.1-flash-lite"]  # Renamed from preview on GA
 MODEL_CONFIG["gemini-3-pro-image"] = MODEL_CONFIG["nano-banana-3"]
+MODEL_CONFIG["gemini-4-helium"] = MODEL_CONFIG["gemini-helium"]  # Google's API answers both names with gemini-helium
 
 # Allow lookup by full name too
 for config in list(MODEL_CONFIG.values()): # Iterate over a copy if modifying during iteration (though here it's safe)

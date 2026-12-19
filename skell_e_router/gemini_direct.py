@@ -57,14 +57,16 @@ def _get_gemini_client(api_key: str):
 # see https://ai.google.dev/gemini-api/docs/caching). Cache hits are reported
 # in usage_metadata.cached_content_token_count, a SUBSET of prompt_token_count.
 _PRICING = {
+    # gemini-helium: flat across the 1M context, no launch discount (verified 2026-12-19)
+    "gemini-helium": {"input": 1.50, "output": 7.50, "cached_input": 0.075},
     # gemini-4-neon: flat across the 1M context, no introductory price (verified 2026-11-18)
     "gemini-4-neon": {"input": 3.00, "output": 15.00, "cached_input": 0.15},
     # gemini-4-hydrogen: flat across the 1M context, no launch discount (verified 2026-11-17)
     "gemini-4-hydrogen": {"input": 1.50, "output": 7.50, "cached_input": 0.075},
-    # gemini-4-carbon: launch rates through 2026-11-30; doubles to 4.00/20.00/0.20 on 2026-12-01
-    "gemini-4-carbon": {"input": 2.00, "output": 10.00, "cached_input": 0.10},
-    # gemini-4-argon: launch rates through 2026-11-30; doubles to 4.00/20.00/0.20 on 2026-12-01
-    "gemini-4-argon": {"input": 2.00, "output": 10.00, "cached_input": 0.10},
+    # gemini-4-carbon: standard rates since 2026-12-01 (launch rates were 2.00/10.00/0.10; verified 2026-12-19)
+    "gemini-4-carbon": {"input": 4.00, "output": 20.00, "cached_input": 0.20},
+    # gemini-4-argon: Google answers it with gemini-4-carbon at Carbon rates since 2026-12-15
+    "gemini-4-argon": {"input": 4.00, "output": 20.00, "cached_input": 0.20},
     # gemini-3.8-flash: introductory rates through 2026-12-31; doubles to 1.50/7.50/0.15 on 2027-01-01
     "gemini-3.8-flash": {"input": 0.75, "output": 3.75, "cached_input": 0.075},
     # gemini-3.7-flash: introductory rates through 2026-12-31; doubles to 1.50/7.50/0.15 on 2027-01-01
@@ -383,7 +385,9 @@ _RAW_THINKING_LEVELS = {"xhigh": "XHIGH"}
 # "minimal" is the thinking level MINIMAL, never thinking_budget=0. Every model that
 # lists "minimal" accepts the level and reports no thinking tokens with it, while
 # gemini-3.5-flash-lite answers budget 0 with a 400 (live probe 2026-12-12: 3.5-flash-lite,
-# 3.5-flash, 3.6-flash, 3-flash-preview, 3.1-flash-lite). It travels in the raw body
+# 3.5-flash, 3.6-flash, 3-flash-preview, 3.1-flash-lite). gemini-helium is the exception:
+# MINIMAL there is near-off, and 2 of 12 live calls still reported about 60 thinking
+# tokens (2026-12-19). It travels in the raw body
 # like the levels above because older SDK enums lack MINIMAL. It stays out of
 # _RAW_THINKING_LEVELS, which also lists the efforts LiteLLM cannot send.
 _MINIMAL_THINKING_LEVEL = "MINIMAL"

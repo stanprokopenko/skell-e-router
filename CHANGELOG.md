@@ -1,5 +1,11 @@
 # Changelog
 
+## 3.61.0 - 2026-12-19
+
+Add `gemini-helium` (released 2026-12-18), Google's successor to `gemini-4-hydrogen` at the same price. Google's documented id has no "4"; `gemini-4-helium` is registered as an alias because Google's API answers that name with the same model. Direct Gemini SDK, 1M context, 65,536 max output, $1.50/$7.50/$0.075 per 1M tokens, flat, with a free tier. It accepts thinking level `minimal`/`low`/`medium`/`high`/`xhigh` and defaults to `high`. `minimal` is near-off: most calls report no thinking tokens, and a few report several dozen.
+
+**Fixed:** reported cost for `gemini-4-carbon` and `gemini-4-argon` was half the real charge since Google doubled their prices on 2026-12-01. Both now use $4/$20/$0.20 per 1M tokens. `gemini-4-argon` is deprecated: since 2026-12-15 Google answers it with `gemini-4-carbon` at Carbon prices.
+
 ## 3.60.3 - 2026-12-18
 
 Vault lookups discard queued and in-flight results after a session change, even when the same token signs back in. Applications can call `clear_vault_cache()` on sign-out and use `vault_retry_at(name)` to avoid restarting the retry window after a failed vault search.
