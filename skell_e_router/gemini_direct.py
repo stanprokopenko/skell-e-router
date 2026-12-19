@@ -6,6 +6,7 @@
 import base64
 import enum
 import mimetypes
+import threading
 import time
 import json
 import uuid
@@ -39,13 +40,21 @@ _AUDIO_FORMAT_TO_MIME = {
 
 # Cache genai.Client instances per API key to avoid ~0.8s construction overhead per call
 _client_cache: dict[str, object] = {}
+# Building a client loads the system certificate store while holding the GIL. Without the
+# lock, N threads making their first call together each build one, one after another:
+# 48 threads waited 26s before any request left (measured 2026-12-19).
+_client_cache_lock = threading.Lock()
 
 
 def _get_gemini_client(api_key: str):
     """Return a cached genai.Client for the given API key."""
-    if api_key not in _client_cache:
-        _client_cache[api_key] = genai.Client(api_key=api_key)
-    return _client_cache[api_key]
+    client = _client_cache.get(api_key)
+    if client is None:
+        with _client_cache_lock:
+            client = _client_cache.get(api_key)
+            if client is None:
+                client = _client_cache[api_key] = genai.Client(api_key=api_key)
+    return client
 
 
 # Known pricing per 1M tokens (USD) for direct-SDK models

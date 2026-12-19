@@ -18,6 +18,7 @@ Key resolution, retry/backoff and error wrapping reuse the shared helpers in
 import base64
 import mimetypes
 import os
+import threading
 import time
 
 from tenacity import retry, retry_if_exception, stop_after_attempt
@@ -74,6 +75,7 @@ _MIME_FORMAT = {"image/png": "png", "image/jpeg": "jpeg", "image/jpg": "jpeg", "
 
 
 _client_cache: dict[tuple[str, str | None], object] = {}
+_client_cache_lock = threading.Lock()
 
 
 def _get_openai_client(api_key: str, base_url: str | None = None):
@@ -83,18 +85,23 @@ def _get_openai_client(api_key: str, base_url: str | None = None):
     OpenAI-compatible gateway, so the cache key carries the endpoint too.
     """
     cache_key = (api_key, base_url)
-    if cache_key not in _client_cache:
-        try:
-            import openai
-        except ImportError as e:  # pragma: no cover - dependency is declared
-            raise provider_error(
-                e, RouterError, details={"provider": "openai"}
-            ) from None
-        kwargs = {"api_key": api_key}
-        if base_url:
-            kwargs["base_url"] = base_url
-        _client_cache[cache_key] = openai.OpenAI(**kwargs)
-    return _client_cache[cache_key]
+    client = _client_cache.get(cache_key)
+    if client is not None:
+        return client
+    # One build per key when threads make their first call together (see gemini_direct).
+    with _client_cache_lock:
+        if cache_key not in _client_cache:
+            try:
+                import openai
+            except ImportError as e:  # pragma: no cover - dependency is declared
+                raise provider_error(
+                    e, RouterError, details={"provider": "openai"}
+                ) from None
+            kwargs = {"api_key": api_key}
+            if base_url:
+                kwargs["base_url"] = base_url
+            _client_cache[cache_key] = openai.OpenAI(**kwargs)
+        return _client_cache[cache_key]
 
 
 # VALIDATION

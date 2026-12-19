@@ -3,6 +3,7 @@
 # Bypass LiteLLM for speed-critical Claude models by calling the anthropic SDK directly.
 # This eliminates 0.3-1.7s of overhead per call that LiteLLM adds.
 
+import threading
 import time
 import json
 import base64
@@ -24,13 +25,19 @@ logger = logging.getLogger(__name__)
 
 # Cache Anthropic client instances per API key to avoid repeated construction overhead
 _client_cache: dict[str, object] = {}
+# One build per key when threads make their first call together (see gemini_direct).
+_client_cache_lock = threading.Lock()
 
 
 def _get_anthropic_client(api_key: str):
     """Return a cached anthropic.Anthropic for the given API key."""
-    if api_key not in _client_cache:
-        _client_cache[api_key] = anthropic.Anthropic(api_key=api_key)
-    return _client_cache[api_key]
+    client = _client_cache.get(api_key)
+    if client is None:
+        with _client_cache_lock:
+            client = _client_cache.get(api_key)
+            if client is None:
+                client = _client_cache[api_key] = anthropic.Anthropic(api_key=api_key)
+    return client
 
 
 # The Anthropic SDK refuses a non-streaming request whose max_tokens implies
