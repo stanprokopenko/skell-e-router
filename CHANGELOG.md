@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.62.0 - 2026-12-19
+
+**Removed:** `gemini-4-argon`. Google retired it on 2026-12-15 and answers it with `gemini-4-carbon` at Carbon's price, and new Google projects cannot call it. The alias now raises the unknown-model error. Use `gemini-4-carbon`.
+
 ## 3.61.1 - 2026-12-19
 
 **Fixed:** threads that made their first call at the same moment each built their own provider client, one after another. With 48 threads on the direct Gemini path, every call waited about 26 seconds before its request left. The Gemini, Anthropic and image clients are now built once per key behind a lock, and the same 48 calls start in about 3 seconds, most of that the 1Password key lookup.

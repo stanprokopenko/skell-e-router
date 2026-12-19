@@ -370,30 +370,13 @@ MODEL_CONFIG = {
     ),
     # gemini-4-carbon: Stable, publicly callable on the paid tier (confirmed live 2026-11-10;
     # announced 2026-10-28). Google's strongest reasoning model, aimed at software engineering.
-    # Same API surface and launch pricing as gemini-4-argon: 1M context shared by input, thinking
+    # It took over from gemini-4-argon, which Google retired on 2026-12-15 and the router no
+    # longer lists. 1M context shared by input, thinking
     # and output; 65,536 max output; thinking_level low/medium/high, default medium, cannot be
     # turned off; sampling params accepted but ignored; implicit caching only. $4/$20/$0.20 per 1M
     # since 2026-12-01 ($2/$10/$0.10 at launch). https://ai.google.dev/gemini-api/docs/models/gemini-4-carbon
     "gemini-4-carbon": AIModel(
         name="gemini/gemini-4-carbon",
-        provider="gemini",
-        supports_thinking=True,
-        supported_params={"temperature", "top_p", "top_k", "stop", "max_tokens", "reasoning_effort", "stream", "tools", "tool_choice", "candidate_count", "safety_settings", "web_search_options"},
-        accepted_reasoning_efforts={"low", "medium", "high"},
-        use_direct_sdk=True,
-    ),
-    # Deprecated by Google: since 2026-12-15 requests from existing projects are answered by
-    # gemini-4-carbon at Carbon rates ($4/$20/$0.20 per 1M; confirmed live 2026-12-19, modelVersion
-    # gemini-4-carbon), and new projects cannot call it. Use gemini-4-carbon.
-    # https://ai.google.dev/gemini-api/docs/deprecations
-    # gemini-4-argon: GA (stable) October 13, 2026. Google's flagship reasoning model, paid tier only.
-    # 1M context shared by input, thinking and output; 65,536 max output (long decode up to 1M via
-    # the Interactions API, not wired here). thinking_level low/medium/high, default medium, cannot be
-    # turned off. Google ignores temperature/top_p/top_k (accepted, no effect). No explicit caching;
-    # implicit cache hits bill at the cached_input rate. $2/$10/$0.10 per 1M at launch.
-    # https://ai.google.dev/gemini-api/docs/models/gemini-4-argon
-    "gemini-4-argon": AIModel(
-        name="gemini/gemini-4-argon",
         provider="gemini",
         supports_thinking=True,
         supported_params={"temperature", "top_p", "top_k", "stop", "max_tokens", "reasoning_effort", "stream", "tools", "tool_choice", "candidate_count", "safety_settings", "web_search_options"},

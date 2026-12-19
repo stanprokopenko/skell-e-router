@@ -100,7 +100,7 @@ class TestModelConfig:
         "gpt-5.5", "gpt-5.4-mini", "gpt-5.4-nano",
         "gpt-5.3-codex", "gpt-5", "gpt-4o", "o3", "o1",
         "gemini-helium", "gemini-4-helium",
-        "gemini-4-neon", "gemini-4-hydrogen", "gemini-4-carbon", "gemini-4-argon", "gemini-3.8-flash", "gemini-3.7-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite",
+        "gemini-4-neon", "gemini-4-hydrogen", "gemini-4-carbon", "gemini-3.8-flash", "gemini-3.7-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite",
         "gemini-3.5-flash", "gemini-2.5-pro", "gemini-2.5-flash",
         "gemini-3.1-flash-lite", "gemini-3.1-flash-lite-preview",
         "nano-banana-3", "gemini-3-pro-image",
@@ -169,7 +169,7 @@ class TestModelConfig:
 
     @pytest.mark.parametrize("alias", [
         "gemini-2.5-pro", "gemini-2.5-flash", "gemini-2.5-flash-lite",
-        "gemini-3-flash-preview", "gemini-3-pro-preview", "gemini-4-argon", "gemini-4-carbon",
+        "gemini-3-flash-preview", "gemini-3-pro-preview", "gemini-4-carbon",
         "gemini-4-hydrogen", "gemini-4-neon", "gemini-helium", "gemini-4-helium",
         "nano-banana-3",
     ])
@@ -264,6 +264,7 @@ class TestModelConfig:
         "grok-4-1-fast-reasoning", "grok-4-1-fast-non-reasoning", "grok-4-0709",
         "grok-4-fast-reasoning", "grok-4-fast-non-reasoning", "grok-code-fast-1",
         "nemotron-super-49b", "nemotron-70b", "nemotron-nano-12b-vl", "nemotron-nano-9b",
+        "gemini-4-argon", "gemini/gemini-4-argon",
     ])
     def test_retired_aliases_are_gone(self, alias):
         assert alias not in MODEL_CONFIG
@@ -338,19 +339,6 @@ class TestModelConfig:
         assert "budget_tokens" not in model.supported_params
         assert model.accepted_reasoning_efforts == {"low", "medium", "high"}
         assert _PRICING["gemini-4-carbon"] == {"input": 4.00, "output": 20.00, "cached_input": 0.20}
-
-    def test_gemini_4_argon_config(self):
-        """gemini-4-argon: deprecated, answered by gemini-4-carbon at Carbon rates since 2026-12-15; direct SDK, thinking_level low/medium/high."""
-        from skell_e_router.gemini_direct import _PRICING
-        model = MODEL_CONFIG["gemini-4-argon"]
-        assert model.name == "gemini/gemini-4-argon"
-        assert model.provider == "gemini"
-        assert model.supports_thinking is True
-        assert model.use_direct_sdk is True
-        assert "reasoning_effort" in model.supported_params
-        assert "budget_tokens" not in model.supported_params
-        assert model.accepted_reasoning_efforts == {"low", "medium", "high"}
-        assert _PRICING["gemini-4-argon"] == _PRICING["gemini-4-carbon"]
 
     def test_gemini_3_8_flash_config(self):
         """gemini-3.8-flash: GA flash model, direct SDK, thinking_level low/medium/high only ("minimal" returns 400)."""

@@ -244,7 +244,7 @@ class TestXhighNeedsDirectSdk:
         from skell_e_router.utils import RouterError, ask_ai
         with patch.dict("os.environ", {"GEMINI_API_KEY": FAKE_GEMINI_KEY}):
             with pytest.raises(RouterError, match="must be one of"):
-                ask_ai("gemini-4-argon", "hi", reasoning_effort="xhigh", direct_sdk=False)
+                ask_ai("gemini-4-carbon", "hi", reasoning_effort="xhigh", direct_sdk=False)
 
 
 class TestStreaming:

@@ -74,8 +74,6 @@ _PRICING = {
     "gemini-4-hydrogen": {"input": 1.50, "output": 7.50, "cached_input": 0.075},
     # gemini-4-carbon: standard rates since 2026-12-01 (launch rates were 2.00/10.00/0.10; verified 2026-12-19)
     "gemini-4-carbon": {"input": 4.00, "output": 20.00, "cached_input": 0.20},
-    # gemini-4-argon: Google answers it with gemini-4-carbon at Carbon rates since 2026-12-15
-    "gemini-4-argon": {"input": 4.00, "output": 20.00, "cached_input": 0.20},
     # gemini-3.8-flash: introductory rates through 2026-12-31; doubles to 1.50/7.50/0.15 on 2027-01-01
     "gemini-3.8-flash": {"input": 0.75, "output": 3.75, "cached_input": 0.075},
     # gemini-3.7-flash: introductory rates through 2026-12-31; doubles to 1.50/7.50/0.15 on 2027-01-01
