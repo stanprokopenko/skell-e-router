@@ -4,7 +4,7 @@
 
 - [x] Released 3.60.0: one lookup, `resolve_secret`, tries config, then the environment, then 1Password, and the router always passes the key to the provider. Real calls passed with every provider variable hidden from the child process. See the [changelog](../CHANGELOG.md).
 - [x] Reviewed 3.60.0 and fixed CLI selection, cache scope, provider diagnostics and pytest isolation in [3.60.1](../CHANGELOG.md).
-- [ ] Solar Sailer needs `3.60.1+solar1` in both Python locks. The Solar Sailer lead owns the [lock update](../../solar-sailer/editor/server/locked-wheels/README.md). An older user install takes precedence over the shared copy.
+- [x] Released [3.60.2](../CHANGELOG.md): the router names no vault and reads the one vault the service account can read. Solar Sailer has `3.60.2+solar1` in both Python [locks](../../solar-sailer/editor/server/locked-wheels/README.md) on its main branch.
 - [ ] `META_API_KEY` has no item in the vault. Save it before the Windows variable is removed, or Meta models stop working.
 - [ ] `scripts/run_security_tests_offline.py tests` fails about 60 tests in `tests/test_ask_ai_max_attempts.py`, because it blocks the local server those tests call. Plain `pytest` passes them. Let the runner allow loopback connections, or skip that file under it.
 
