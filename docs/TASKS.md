@@ -6,7 +6,7 @@
 - [x] 3.61.0 also corrects reported cost for `gemini-4-carbon` and `gemini-4-argon` to $4/$20/$0.20 per 1M. Google doubled the price on December 1, so cost was reported at half the real charge for 18 days.
 - [x] Released 3.61.1: the Gemini, Anthropic and image client caches build one client when threads make their first call together. Before it, 48 simultaneous first calls on the direct Gemini path each waited about 26 seconds.
 - [x] Released 3.62.0 without `gemini-4-argon`, which Google retired on December 15 and answers with `gemini-4-carbon`. skell-e-web, Solar Sailer and the benchmark dropped it the same day; skell-e-web and the frontend map saved Argon picks to Carbon.
-- [ ] The shared default Python on Stan's PC has Solar Sailer's locked router build (3.60.3+solar1), so `gemini-helium` is not available there until Solar Sailer moves its lock. The benchmark has its own runtime on 3.61.1.
+- [x] Solar Sailer pins `3.62.0+solar1` in both Python locks on its main branch (2026-12-19), and the shared default Python on Stan's PC has that build, so `gemini-helium` resolves there.
 
 ## Keys from 1Password, 2026-12-17
 
