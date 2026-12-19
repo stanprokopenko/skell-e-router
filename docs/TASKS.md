@@ -1,5 +1,13 @@
 # Active Tasks & Deferred Follow-ups
 
+## Gemini Helium, 2026-12-19
+
+- [x] Released 3.61.0 with `gemini-helium` (GA December 18, free and paid tiers, Google's successor to `gemini-4-hydrogen` at the same $1.50/$7.50/$0.075 per 1M flat, 1M context, 65,536 max output, thinking level minimal/low/medium/high/xhigh, default high). Google's id has no "4"; `gemini-4-helium` is an alias because Google's API answers it with the same model. Benchmarked at pinned minimal, low, high and xhigh in the benchmark repo: low scores 92.30% (rank 27 of 143) at $0.0081 per prompt with a 2.0 second median, 1.9 points above Hydrogen low, 18% cheaper and almost twice as fast ([results](../../benchmark/docs/gemini-helium-benchmark-results.md)).
+- [x] 3.61.0 also corrects reported cost for `gemini-4-carbon` and `gemini-4-argon` to $4/$20/$0.20 per 1M. Google doubled the price on December 1, so cost was reported at half the real charge for 18 days.
+- [x] Released 3.61.1: the Gemini, Anthropic and image client caches build one client when threads make their first call together. Before it, 48 simultaneous first calls on the direct Gemini path each waited about 26 seconds.
+- [ ] Google retired `gemini-4-argon` on December 15 and answers it with `gemini-4-carbon` at Carbon's price. New Google projects cannot call it. Check the consumer repos for `gemini-4-argon` and move them to `gemini-4-carbon`, then make the alias point at Carbon's entry.
+- [ ] The shared default Python on Stan's PC has Solar Sailer's locked router build (3.60.3+solar1), so `gemini-helium` is not available there until Solar Sailer moves its lock. The benchmark has its own runtime on 3.61.1.
+
 ## Keys from 1Password, 2026-12-17
 
 - [x] Released 3.60.0: one lookup, `resolve_secret`, tries config, then the environment, then 1Password, and the router always passes the key to the provider. Real calls passed with every provider variable hidden from the child process. See the [changelog](../CHANGELOG.md).
