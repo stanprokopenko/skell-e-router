@@ -8,7 +8,8 @@
 
 - [x] Fixed, unreleased: the router built Google clients without naming an API version, so it used the SDK's default. google-genai 3.0 moved that default from v1beta to v1. Preview models exist only on v1beta, so `gemini-3-flash-preview` answered 404 on any install with google-genai 3.x (skell-e-web production from 2026-12-15), and file lookups and Deep Research moved to v1 with it. Every client now names `GEMINI_API_VERSION` (`v1beta`) in `gemini_direct.py`. Tests: `tests/test_gemini_api_version.py`. Real calls on google-genai 3.12.0: 404 before, a reply after.
 - [x] Checked against Google's model list on 2026-12-22: all 14 Gemini model ids the router registers answer on v1beta, so none was removed. Only `gemini-3-flash-preview` and `gemini-3.1-pro-preview` are missing from v1. `gemini-3.1-pro-preview` goes through LiteLLM, which names v1beta itself, and was never affected.
-- [ ] Deep Research on google-genai 3.x is checked by request path only, with no real run. Run one before relying on it there.
+- [ ] Fix the retired Deep Research default and the missing report and stream events on google-genai 3.12.0. See the [live results and test follow-ups](gemini-api-version-2026-12-22.md).
+- [ ] Guard against a conflicting production version in the LiteLLM test script and cover audio with the bundled model list. See the [review](gemini-api-version-2026-12-22.md#test-follow-ups).
 - [ ] The suite runs on whichever google-genai is installed: 2.23.0 in the shared Python, the newest in a fresh environment built by `scripts/test_litellm_versions.py`. Solar Sailer's lock and skell-e-web (unpinned, `>=1.66.0`) differ the same way.
 
 ## OpenAI Responses on LiteLLM 1.106 and later, 2026-12-22
