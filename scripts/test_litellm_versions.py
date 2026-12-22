@@ -157,7 +157,7 @@ def main(argv=None) -> int:
         print(f"\n=== {combination} ===", flush=True)
         python = environment(args.venv_dir, combination)
         results[combination] = show(
-            [python, "-m", "pytest", "-q", "-p", "no:cacheprovider", "tests", *args.pytest_args],
+            [python, "-m", "pytest", "-q", "-rfEs", "-p", "no:cacheprovider", "tests", *args.pytest_args],
             cwd=REPO, env={**os.environ, "SKELL_E_ROUTER_LITELLM_VERSIONS_RUN": "1"})
 
     print("\n=== Result ===")
