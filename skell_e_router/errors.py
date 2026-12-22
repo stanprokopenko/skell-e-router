@@ -12,6 +12,7 @@ _MESSAGES = {
     "dependency": "A required provider dependency is unavailable.",
     "provider_error": "Provider request failed.",
     "malformed_response": "Provider returned a malformed response.",
+    "tls": "Provider secure connection could not be set up or verified.",
 }
 
 
@@ -26,6 +27,23 @@ class MalformedProviderResponse(Exception):
         self.finish_reason = finish_reason
         self.attempts = attempts
         self.partial_output = partial_output
+
+
+class MalformedProviderSuccess(Exception):
+    """A provider answered with success, but the body is not a usable answer.
+
+    Carries nothing. The request was answered and may be billed, so the
+    caller that raises it marks the failure not retryable.
+    """
+
+
+class ProviderTLSError(Exception):
+    """The secure connection could not be set up or verified: a certificate
+    or hostname that fails the check, or no shared protocol version or cipher.
+
+    Carries nothing. Kept apart from a dropped connection: it fails the same
+    way on the next try, so it is not retryable and it is not an outage.
+    """
 
 
 def _status_code(exc):
@@ -55,7 +73,11 @@ def provider_error(exc, error_type, *, code="PROVIDER_ERROR", details=None):
         return error_type(code=code, message=_MESSAGES["malformed_response"], details=safe_details)
     status = _status_code(exc)
     name = type(exc).__name__.lower()
-    if status == 401 or "authentication" in name:
+    if isinstance(exc, ProviderTLSError):
+        category = "tls"
+    elif isinstance(exc, MalformedProviderSuccess):
+        category = "malformed_response"
+    elif status == 401 or "authentication" in name:
         category = "authentication"
     elif status == 403 or "permission" in name:
         category = "permission"

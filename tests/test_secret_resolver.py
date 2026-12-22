@@ -37,7 +37,7 @@ from skell_e_router.utils import (
     upload_file,
 )
 from tests.helpers import make_litellm_embedding_response
-from tests.test_classification import QUESTIONS, http_response
+from tests.test_classification import QUESTIONS, http_response, sent_headers
 
 OP_PATH = r"C:\tools\op.exe"
 VAULT_ID = "abcdefghijklmnopqrstuvwx26"
@@ -925,7 +925,7 @@ class TestCallSites:
         post = MagicMock(return_value=http_response())
         monkeypatch.setattr(classification, "_http", lambda: MagicMock(post=post))
         classification.classify("jev", {"message": "Refund me"}, QUESTIONS)
-        assert post.call_args.kwargs["headers"] == {"Authorization": "Bearer vault-TYPESAFE_API_KEY"}
+        assert sent_headers(post.call_args) == {"Authorization": "Bearer vault-TYPESAFE_API_KEY"}
 
     def test_classify_config_dict_stays_the_only_source(self, vault):
         with pytest.raises(RouterError, match="MISSING_ENV"):

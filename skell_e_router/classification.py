@@ -2,8 +2,11 @@
 
 import base64
 import binascii
+import json
 import math
 import os
+import socket
+import ssl
 import threading
 import time
 from http.cookiejar import DefaultCookiePolicy
@@ -12,9 +15,12 @@ import requests
 from requests.adapters import HTTPAdapter
 from requests.utils import DEFAULT_CA_BUNDLE_PATH, extract_zipped_paths
 from tenacity import Retrying, retry_if_exception, stop_after_attempt
+from urllib3.connection import HTTPConnection, HTTPSConnection
+from urllib3.connectionpool import HTTPConnectionPool, HTTPSConnectionPool
+from urllib3.exceptions import ReadTimeoutError
 from urllib3.util.ssl_ import create_urllib3_context
 
-from .errors import call_provider
+from .errors import MalformedProviderSuccess, ProviderTLSError, call_provider
 from .model_config import resolve_classification_alias
 from .response import ClassificationResponse
 from .utils import RouterError, _is_retryable_exception, _retry_after_wait, _parse_retry_after_seconds, resolve_secret
@@ -64,6 +70,177 @@ def _shared_tls_context():
         return _tls_context
 
 
+# A request is sent again only when the provider cannot have received it. The
+# provider has no idempotency key and bills an answered request, so a request
+# that may have arrived is never repeated on a guess. The connection classes
+# below record, per thread, how far the current exchange got:
+#   None   the pool never reached one of these connections (unknown: treated
+#          as sent)
+#   False  a connection is being opened (TCP, proxy tunnel, TLS handshake);
+#          no byte of the request has been written
+#   True   the request has started to go out on an open connection
+_exchange = threading.local()
+
+#: A kept connection is reused only within this many seconds of its last
+#: request; an older one is closed and reopened before it is used. A connection that died while idle (the PC slept, the network
+#: changed, a router dropped it) shows no sign of it until something is
+#: written to it, and a failure after the write cannot be resent. Reopening
+#: costs one TLS handshake. Callers that send in bursts reuse within
+#: milliseconds; TypeSafe kept idle connections for over 330 s.
+_REUSE_WITHIN_SECONDS = 30.0
+
+
+def _clock():
+    # Both clocks: the monotonic one stops while some systems sleep, the
+    # wall clock can be set back.
+    return time.monotonic(), time.time()
+
+
+def _idle_too_long(used_at, now):
+    return used_at is not None and (
+        now[0] - used_at[0] > _REUSE_WITHIN_SECONDS
+        or abs(now[1] - used_at[1]) > _REUSE_WITHIN_SECONDS
+    )
+
+
+class _Watch:
+    """One exchange's deadline: when it passes, the connection is cut."""
+
+    __slots__ = ("deadline", "connection", "expired")
+
+    def __init__(self, deadline):
+        self.deadline = deadline
+        self.connection = None
+        self.expired = False
+
+
+class _Watchdog:
+    """Ends exchanges that are still running at their deadline.
+
+    requests' own timeout only limits the gap between two reads, so an
+    answer that arrives a byte at a time never times out and holds its
+    caller, and the caller's place in any limit, for as long as the sender
+    likes. One daemon thread shuts the socket of an exchange that passes its
+    deadline, which fails the blocked read at once. The connection is cut
+    only while it still belongs to that exchange (``_attach`` and
+    ``_detach`` under the same lock), never after the pool took it back.
+    """
+
+    def __init__(self):
+        self._cond = threading.Condition()
+        self._watches = set()
+        self._thread = None
+
+    def add(self, watch):
+        with self._cond:
+            self._watches.add(watch)
+            if self._thread is None or not self._thread.is_alive():
+                self._thread = threading.Thread(
+                    target=self._run, name="classify-deadline", daemon=True)
+                self._thread.start()
+            self._cond.notify()
+
+    def discard(self, watch):
+        with self._cond:
+            self._watches.discard(watch)
+
+    def attach(self, connection, watch):
+        with self._cond:
+            connection._watch = watch
+            if watch is not None:
+                watch.connection = connection
+
+    def detach(self, connection):
+        with self._cond:
+            connection._watch = None
+
+    def _run(self):
+        while True:
+            with self._cond:
+                while not self._watches:
+                    self._cond.wait()
+                now = time.monotonic()
+                due = [watch for watch in self._watches if watch.deadline <= now]
+                for watch in due:
+                    self._watches.discard(watch)
+                    watch.expired = True
+                    connection = watch.connection
+                    sock = getattr(connection, "sock", None)
+                    if sock is not None and getattr(connection, "_watch", None) is watch:
+                        try:
+                            sock.shutdown(socket.SHUT_RDWR)
+                        except OSError:
+                            pass
+                if not due:
+                    nearest = min(watch.deadline for watch in self._watches)
+                    self._cond.wait(min(max(nearest - now, 0.01), 0.25))
+
+
+_watchdog = _Watchdog()
+
+
+class _TrackedConnection:
+    """Mixin: records the exchange phase and ties the connection to its deadline."""
+
+    _used_at = None
+    _watch = None
+
+    def connect(self):
+        _exchange.sent = False
+        self._used_at = None
+        super().connect()
+
+    def request(self, *args, **kwargs):
+        if self.sock is None:
+            self.connect()
+        watch = getattr(_exchange, "watch", None)
+        _watchdog.attach(self, watch)
+        if watch is not None and watch.expired:
+            # The deadline passed while the connection was opening.
+            raise TimeoutError()
+        self._used_at = _clock()
+        _exchange.sent = True
+        return super().request(*args, **kwargs)
+
+
+class _TrackedHTTPConnection(_TrackedConnection, HTTPConnection):
+    pass
+
+
+class _TrackedHTTPSConnection(_TrackedConnection, HTTPSConnection):
+    pass
+
+
+class _TrackedPool:
+    """Mixin: hands out no connection kept too long, and frees a returned
+    connection from its exchange's deadline."""
+
+    def _get_conn(self, timeout=None):
+        connection = super()._get_conn(timeout)
+        if (connection is not None and getattr(connection, "sock", None) is not None
+                and _idle_too_long(getattr(connection, "_used_at", None), _clock())):
+            # Closed here, before the pool prepares it, so the pool reopens
+            # it the normal way (including a proxy tunnel).
+            connection.close()
+        return connection
+
+    def _put_conn(self, connection):
+        if connection is not None:
+            _watchdog.detach(connection)
+        super()._put_conn(connection)
+
+
+class _TrackedHTTPPool(_TrackedPool, HTTPConnectionPool):
+    ConnectionCls = _TrackedHTTPConnection
+
+
+class _TrackedHTTPSPool(_TrackedPool, HTTPSConnectionPool):
+    ConnectionCls = _TrackedHTTPSConnection
+
+
+_POOL_CLASSES = {"http": _TrackedHTTPPool, "https": _TrackedHTTPSPool}
+
+
 class _SharedContextAdapter(HTTPAdapter):
     """HTTPAdapter whose default-trust HTTPS pools share one TLS context.
 
@@ -72,7 +249,21 @@ class _SharedContextAdapter(HTTPAdapter):
     client certificate) the pool gets the preloaded context instead, which
     verifies the same certificates. Any other ``verify`` value keeps
     requests' own handling.
+
+    Its pools, direct and through an HTTP proxy, are the tracked pools
+    above. A SOCKS proxy keeps its own connection classes, so an
+    exchange through one is never known to be unsent and is never resent.
     """
+
+    def init_poolmanager(self, *args, **kwargs):
+        super().init_poolmanager(*args, **kwargs)
+        self.poolmanager.pool_classes_by_scheme = _POOL_CLASSES
+
+    def proxy_manager_for(self, proxy, **proxy_kwargs):
+        manager = super().proxy_manager_for(proxy, **proxy_kwargs)
+        if not proxy.lower().startswith("socks"):
+            manager.pool_classes_by_scheme = _POOL_CLASSES
+        return manager
 
     def cert_verify(self, conn, url, verify, cert):
         if verify is True and not cert and url.lower().startswith("https"):
@@ -118,16 +309,78 @@ def _close_connections():
         session.close()
 
 
-def _certificate_problem(exc):
-    """True when a TLS failure is about the certificate, not a dropped connection.
+def _reset_transport_after_fork():
+    # A fork inherits the parent's sockets and locks held by threads that do
+    # not exist in the child: start from nothing.
+    global _transport_lock, _session, _session_pid, _tls_context, _tls_context_source, _watchdog
+    _transport_lock = threading.Lock()
+    _session = _session_pid = None
+    _tls_context = _tls_context_source = None
+    _watchdog = _Watchdog()
 
-    Read for sorting only; the text is never copied into an error.
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_reset_transport_after_fork)
+
+
+def _wrapped(exc):
+    """``exc`` and the errors it wraps (args, reason, cause, context)."""
+    seen = set()
+    pending = [exc]
+    while pending and len(seen) < 16:
+        current = pending.pop()
+        if not isinstance(current, BaseException) or id(current) in seen:
+            continue
+        seen.add(id(current))
+        yield current
+        pending.extend(getattr(current, "args", ()) or ())
+        pending.extend((getattr(current, "reason", None), current.__cause__, current.__context__))
+
+
+#: What a TLS failure wraps when the peer or the network cut the connection.
+_TLS_DROPS = (ssl.SSLEOFError, ssl.SSLZeroReturnError, ConnectionError, TimeoutError)
+
+
+def _tls_drop(exc):
+    """True when a TLS failure is a connection that was cut, not a refusal.
+
+    Only a cut is worth another try. Every other TLS failure stays the same
+    on the next attempt: a certificate that does not verify, a hostname
+    that does not match, a protocol version or cipher the two sides do not
+    share. Sorted by class only; no text is read or copied.
     """
-    try:
-        text = str(exc).lower()
-    except Exception:
-        return True
-    return "certificate" in text or "hostname" in text
+    return any(isinstance(error, _TLS_DROPS) for error in _wrapped(exc))
+
+
+def _transport_failure(exc, sent, expired):
+    """The fresh, blank error that stands for a failed exchange, or None.
+
+    Blank so none of the provider's or the network's text travels with it.
+    ``sent`` is the exchange phase (module comment): only False, a
+    connection still being opened, means no byte of the request was
+    written, and only that failure is retryable. Anything later, or
+    unknown, is marked ``request_sent`` and is never sent again, because
+    the provider may have received, answered and billed it. A TLS failure
+    that is not a cut connection is a ``ProviderTLSError`` unless the
+    request had already gone out. ``expired`` says the exchange hit its
+    deadline, which reads as a timeout whatever the cut looked like. None
+    leaves ``exc`` to the general handling (not retryable).
+    """
+    if (isinstance(exc, requests.exceptions.SSLError) and sent is not True
+            and not expired and not _tls_drop(exc)):
+        return ProviderTLSError()
+    # A read timeout while the body is streamed arrives wrapped in a
+    # connection error, so the wrapped classes are checked too.
+    timed_out = expired or isinstance(exc, requests.Timeout) or any(
+        isinstance(error, (ReadTimeoutError, TimeoutError)) for error in _wrapped(exc))
+    if not timed_out and not isinstance(
+            exc, (requests.ConnectionError, requests.exceptions.ChunkedEncodingError)):
+        return None
+    if sent is False:
+        return requests.ConnectTimeout() if timed_out else requests.ConnectionError()
+    failure = requests.ReadTimeout() if timed_out else requests.ConnectionError()
+    failure.request_sent = True
+    return failure
 
 
 def _json_value(value):
@@ -204,6 +457,9 @@ def _validate_assets(assets):
 
 
 def _retryable(exc):
+    # A request the provider may have received is never sent again.
+    if getattr(exc, "request_sent", False):
+        return False
     # TypeSafe documents 529 as temporary overload; reuse shared 503 handling.
     if getattr(exc, "status_code", None) == 529:
         proxy = requests.HTTPError()
@@ -226,38 +482,83 @@ def _wait(retry_state):
     return _retry_after_wait(retry_state)
 
 
+def _bearer(api_key):
+    """Explicit request auth: the caller's key always wins.
+
+    Without an ``auth`` argument requests looks the host up in the user's
+    netrc file and would replace the Authorization header with that entry.
+    """
+    def apply(request):
+        request.headers["Authorization"] = f"Bearer {api_key}"
+        return request
+    return apply
+
+
+def _status_error(response):
+    """The error for a non-200 answer, built from its status line and headers.
+
+    The status is read before the body, so a refusal is reported as what it
+    is even when its body is slow or never arrives. Only a 429's body is
+    read, for the machine-readable code that tells a used-up quota from a
+    rate limit; a body that cannot be read leaves the code out.
+    """
+    exc = requests.HTTPError()
+    exc.status_code = response.status_code
+    exc.headers = dict(response.headers)
+    if response.status_code == 429:
+        try:
+            error = response.json().get("error", {})
+            if isinstance(error, dict):
+                exc.code = error.get("code") or error.get("type")
+        except (ValueError, AttributeError, requests.RequestException):
+            pass
+    return exc
+
+
 def _request(payload, api_key, timeout):
-    headers = {"Authorization": f"Bearer {api_key}"}
+    headers = {}
     if "assets" in payload:
         headers["TypeSafe-Danger-Zone-Images"] = "true"
-    dropped = False
+    watch = _Watch(time.monotonic() + timeout)
+    failure = refusal = body = None
+    _exchange.sent = None
+    _exchange.watch = watch
+    _watchdog.add(watch)
     try:
-        response = _http().post(_ENDPOINT, json=payload, headers=headers,
-                                timeout=timeout, allow_redirects=False)
-    except requests.exceptions.SSLError as exc:
-        if _certificate_problem(exc):
+        with _http().post(_ENDPOINT, json=payload, headers=headers, auth=_bearer(api_key),
+                          timeout=timeout, allow_redirects=False, stream=True) as response:
+            if response.status_code != 200:
+                refusal = _status_error(response)
+            else:
+                body = response.content
+    except (requests.RequestException, OSError) as exc:
+        failure = _transport_failure(exc, getattr(_exchange, "sent", None), watch.expired)
+        if failure is None:
             raise
-        dropped = True
-    if dropped:
-        # The peer closed or corrupted the secure connection (for example an
-        # EOF during the handshake). That is a connection failure like any
-        # other: retryable, category "connection". A fresh blank error, raised
-        # outside the except block, carries none of the provider's text.
-        raise requests.ConnectionError()
-    with response:
-        if response.status_code != 200:
-            exc = requests.HTTPError()
-            exc.status_code = response.status_code
-            exc.headers = dict(response.headers)
-            # Preserve only the machine-readable code for quota-aware retries.
-            try:
-                error = response.json().get("error", {})
-                if isinstance(error, dict):
-                    exc.code = error.get("code") or error.get("type")
-            except (ValueError, AttributeError):
-                pass
-            raise exc
-        return response.json()
+    finally:
+        _exchange.watch = None
+        _watchdog.discard(watch)
+    if failure is not None:
+        # Raised outside the except block, so the original error is not even
+        # its context. See _transport_failure for which ones are retryable.
+        raise failure
+    if refusal is not None:
+        raise refusal
+    try:
+        return json.loads(body)
+    except ValueError:
+        pass
+    # A 200 whose body is not JSON: answered, so never sent again.
+    raise MalformedProviderSuccess()
+
+
+def _reported_usage(data):
+    """Token counts a malformed success still reported, for the caller's ledger."""
+    usage = data.get("usage") if isinstance(data, dict) else None
+    if not isinstance(usage, dict):
+        return {}
+    return {key: usage[key] for key in ("input_tokens", "output_tokens")
+            if type(usage.get(key)) is int and usage[key] >= 0}
 
 
 def _number(value, maximum=1):
@@ -386,6 +687,15 @@ def classify(model: str, state: str | dict | list, questions: dict, *,
     ``config['typesafe_api_key']`` or TYPESAFE_API_KEY when config is None.
     Timeout is per HTTP attempt. max_attempts includes the first request;
     use 1 when the caller owns retries and cancellation.
+    A request is sent again only when the provider cannot have acted on it:
+    the connection never opened, or it answered 429, 500, 502, 503, 504 or
+    529. A failure after the request went out (``details["request_sent"]``)
+    and a malformed 200 (``category: "malformed_response"``, with the token
+    counts it reported) are ``retryable: False``: resending could bill twice.
+    A secure connection that cannot be set up or verified (certificate,
+    hostname, protocol version) is ``category: "tls"``, also not retryable.
+    An attempt is cut at ``timeout`` seconds overall, however slowly an
+    answer trickles in.
     Context limits are provider-enforced, using the provider's tokenizer.
     Optional base64 image assets enable the provider's image preview header.
     Reference their IDs in state, instructions or criteria. Image availability
@@ -418,14 +728,24 @@ def classify(model: str, state: str | dict | list, questions: dict, *,
             return request(_request, payload, api_key, timeout)
         except Exception as exc:
             details["retryable"] = bool(_retryable(exc))
+            if getattr(exc, "request_sent", False):
+                details["request_sent"] = True
             delay = _parse_retry_after_seconds(getattr(exc, "headers", None))
             if details["retryable"] and delay is not None and math.isfinite(delay) and 0 <= delay <= 120:
                 details["retry_after_seconds"] = delay
             raise
 
-    result = call_provider(
-        lambda: _parse(send(), questions, selected),
-        RouterError, details=details,
-    )
+    def answer():
+        data = send()
+        try:
+            return _parse(data, questions, selected)
+        except ValueError:
+            pass
+        # The provider answered and may have billed, so this is never retried.
+        details["retryable"] = False
+        details.update(_reported_usage(data))
+        raise MalformedProviderSuccess()
+
+    result = call_provider(answer, RouterError, details=details)
     result.duration_seconds = time.perf_counter() - started
     return result

@@ -4,17 +4,29 @@
 
 **Fixed:** `classify()` opened a new connection for every call, and every new connection reread the CA certificate list from disk. On Stan's PC that read takes about 0.2 seconds and runs one at a time across threads. A caller with 64 threads sent about 7 requests a second, each waiting about 8 seconds with its socket already open, and TypeSafe closed the ones that had not started TLS within 15 seconds. 44 of 720 calls failed at 64 threads and 1,217 of 1,440 at 128. `classify()` now keeps its connections open, shares them between threads, and reads the CA list once per process. The same 720 calls at 64 threads finish in 4.3 seconds with no failures, and 1,440 calls at 128 threads in 5.1 seconds.
 
-**Fixed:** a secure connection the provider dropped (a `requests` `SSLError`, for example an EOF during the handshake) was reported as `category: "provider_error"` with `retryable: False`, so one drop ended a caller's whole batch. It is now `category: "connection"`, `retryable: True`, with the message "Provider connection failed.", and `classify()` retries it up to `max_attempts`. A certificate failure stays not retryable.
+**Changed:** `classify()` sends a request again only when TypeSafe cannot have acted on it. TypeSafe has no idempotency key and bills an answered request. Before, a read timeout was retried, so an answer that arrived late was paid for and then asked for again.
+
+- Retried, up to `max_attempts`: a connection that never opened (refused, a TLS handshake that was cut or timed out), and an answer of 429 without a quota code, 500, 502, 503, 504 or 529. A handshake the provider cut used to be `category: "provider_error"`, `retryable: False`, so one drop ended a caller's whole batch. It is now `category: "connection"`, `retryable: True`.
+- Never retried, with `details["request_sent"] is True`: a read timeout, a connection dropped after the request was written, an answer still arriving at the deadline. The category stays `timeout` or `connection`. Callers that treated every `timeout` or `connection` error as safe to resend must check `retryable`.
+- Never retried: a 200 that is not a usable answer. It is now `category: "malformed_response"` (was `provider_error`) and carries the `input_tokens` and `output_tokens` the body reported.
+- Never retried: a secure connection that cannot be set up or verified (certificate, hostname, protocol version, cipher). New `category: "tls"`, message "Provider secure connection could not be set up or verified." (was `provider_error`).
+- A refusal is read from the status line before the body, so a 403 whose body is slow is reported as a 403 at once. Only a 429's body is read, for its quota code.
+
+**Changed:** `timeout` now bounds each attempt overall. `requests` only limits the gap between two reads, so an answer sent a byte at a time held its caller for as long as the sender liked. One daemon thread, `classify-deadline`, cuts the connection of an attempt still running at `timeout` seconds.
+
+**Fixed:** a forked child no longer inherits the transport lock, session and TLS context of its parent. A child forked while another thread held the lock would have blocked on its first call.
+
+**Fixed:** the caller's key is sent as explicit request authentication. A netrc entry for the host used to replace the `Authorization` header of every call.
 
 What changes for callers of `classify()`:
 
 - Up to 64 idle connections to `api.typesafe.ai` stay open for the life of the process. There is nothing to close: they end with the process, and a forked child builds its own. More than 64 threads still work; the extra connections close after their request.
-- TypeSafe kept an idle connection usable for at least 330 seconds in a live test. A connection the server closed while idle is replaced on the next call with no error. A reused connection that drops in the middle of a request raises `RouterError("PROVIDER_ERROR")` with `category: "connection"` and `retryable: True`. `classify()` retries it itself unless the caller passed `max_attempts=1`, which still sends at most one request.
-- Code that matched a TLS drop on `details["category"] == "provider_error"` or `details["retryable"] is False` now sees `"connection"` and `True`.
+- A kept connection is reused only within 30 seconds of its last request. An older one is reopened before use, which costs one TLS handshake. TypeSafe kept an idle connection usable for at least 330 seconds in a live test, but a connection that died while idle only shows it after the request is written, and that failure cannot be resent.
 - The key still travels with each request. The shared connections hold no credential and refuse cookies.
 - Trust is unchanged: the same CA list `requests` uses by default, still verified, with the hostname checked. `REQUESTS_CA_BUNDLE` and `CURL_CA_BUNDLE` are still honoured, and connections made under them load that bundle per connection as before.
+- Through a SOCKS proxy the router cannot tell whether a request went out, so no connection failure is resent there.
 
-Verified without the provider: 18 new tests in `tests/test_classification_connections.py` run `classify()` against a local server on 127.0.0.1, including a TLS server with a test certificate authority. They cover reuse across calls and threads, a connection the server closed while idle, a reused connection dropped mid-request, one CA load for twelve new TLS connections, an untrusted certificate still being refused, cookies, per-call keys and a forked child. Verified with real calls on 2026-12-22 (`jev-1.14.0`, one 280 px image per call): 720 of 720 at 64 threads, 1,440 of 1,440 at 128 threads, one CA load in each run, median answer time 0.07 seconds at 16 and 32 threads.
+Verified without the provider: `tests/test_classification_connections.py` runs `classify()` against local HTTP and TLS servers on 127.0.0.1 and counts what the server received. It covers a 200 and a 403 whose body arrives after the timeout (one request each), a connection closed or reset after the request, a handshake that is cut (retried) and one that is refused for its protocol version or certificate (not retried), a malformed 200 with usage, an answer trickled a byte at a time, the 30 second reuse window, a CONNECT proxy, a netrc entry, the fork reset, and reuse across calls and threads with one CA load. Verified with real calls on 2026-12-22 before these retry changes (`jev-1.14.0`, one 280 px image per call): 720 of 720 at 64 threads, 1,440 of 1,440 at 128 threads, one CA load in each run, median answer time 0.07 seconds at 16 and 32 threads.
 
 ## 3.63.0 - 2026-12-21
 
