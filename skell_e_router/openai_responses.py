@@ -109,33 +109,18 @@ def check_audio_size(parts: list[dict]) -> None:
             )
 
 
-def _check_part_shape(item) -> None:
-    """Refuse a content part neither LiteLLM nor OpenAI can read."""
-    if isinstance(item, dict):
-        part_type = item.get("type")
-        if part_type is not None and not isinstance(part_type, str):
-            raise RouterError(code="INVALID_INPUT", message="Content part type must be a string.")
-    elif not isinstance(item, str):
-        raise RouterError(code="INVALID_INPUT", message="Expected text or a content part dictionary.")
-
-
 class _ResponsesHandler(LiteLLMResponsesTransformationHandler):
-    """LiteLLM's conversion, minus its fallback of sending unknown parts as text.
+    """LiteLLM's conversion, minus its fallback of sending unknown parts as text."""
 
-    An override of a LiteLLM method takes ``*args, **kwargs`` and passes both
-    to ``super()``. LiteLLM adds parameters to these between releases
-    (``drop_params`` in 1.106.0, ``target_trims_breakpoints`` later) and
-    passes them on every call.
-    """
-
-    def _convert_content_to_responses_format(self, content, role, *args, **kwargs):
+    def _convert_content_to_responses_format(self, content, role):
         if not isinstance(content, list):
-            return super()._convert_content_to_responses_format(content, role, *args, **kwargs)
+            return super()._convert_content_to_responses_format(content, role)
         result = []
         for item in content:
-            _check_part_shape(item)
             if isinstance(item, dict):
                 part_type = item.get("type")
+                if part_type is not None and not isinstance(part_type, str):
+                    raise RouterError(code="INVALID_INPUT", message="Content part type must be a string.")
                 if part_type == "input_audio":
                     result.append(responses_audio_part(item))
                     continue
@@ -149,7 +134,9 @@ class _ResponsesHandler(LiteLLMResponsesTransformationHandler):
                                  "OpenAI's Responses API."),
                         details={"part_type": part_type},
                     )
-            result.extend(super()._convert_content_to_responses_format([item], role, *args, **kwargs))
+            elif not isinstance(item, str):
+                raise RouterError(code="INVALID_INPUT", message="Expected text or a content part dictionary.")
+            result.extend(super()._convert_content_to_responses_format([item], role))
         return result
 
 
@@ -173,14 +160,10 @@ def complete_openai_responses(model, messages, **kwargs):
                 summary = value
     # Check before conversion. Tool results and ordinary messages have separate
     # str(content) fallbacks in LiteLLM, either of which can stringify a clip.
-    # LiteLLM also reads every part before converting any, and a part it cannot
-    # read raises there as a provider error.
     for message in messages:
         content = message.get("content")
         if content is not None and not isinstance(content, (str, list)):
             raise RouterError(code="INVALID_INPUT", message="Message content must be text or a list of parts.")
-        for item in content if isinstance(content, list) else ():
-            _check_part_shape(item)
     given = audio_parts(messages)
     request = handler.transform_request(
         model=model.replace("/responses/", "/", 1), messages=messages,
