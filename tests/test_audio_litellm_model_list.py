@@ -316,3 +316,21 @@ def test_meta_through_litellm_sends_audio_as_audio(bodies):
     [message] = [message for message in body["messages"] if message["role"] == "user"]
     assert chat_audio() in message["content"]
     assert not any(B64 in part.get("text", "") for part in message["content"])
+
+
+# ---------------------------------------------------------------------------
+# 6. LiteLLM's list changes under a running process
+# ---------------------------------------------------------------------------
+
+def test_audio_still_gets_through_after_litellm_replaces_its_list(litellm_entries, captured_bodies):
+    """LiteLLM 1.114 starts on its packaged list and installs the downloaded one later.
+
+    A host application can also reload the list. Either can drop what the
+    router added, so every audio request checks again.
+    """
+    for entries in ({}, {AUDIO_MODEL: LISTED_WITHOUT_AUDIO}, {}):
+        litellm_entries(entries)
+        assert _ask_with_audio() == "OK"
+    assert len(captured_bodies) == 3
+    for request in captured_bodies:
+        _assert_one_audio_request([request], WAV_URI)
