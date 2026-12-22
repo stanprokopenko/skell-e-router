@@ -19,12 +19,13 @@ from skell_e_router import utils
 
 
 def pytest_terminal_summary(terminalreporter):
-    """One LiteLLM version is not the versions that ship. Say so after every run."""
+    """One LiteLLM and google-genai pair is not the versions that ship. Say so after every run."""
     if os.environ.get("SKELL_E_ROUTER_LITELLM_VERSIONS_RUN"):
         return
     terminalreporter.write_line(
-        f"This run covers LiteLLM {version('litellm')} only. Before merging, run "
-        "python scripts/test_litellm_versions.py: it also tests the version skell-e-web ships.")
+        f"This run covers LiteLLM {version('litellm')} with google-genai {version('google-genai')} only. "
+        "GitHub runs every supported version on each push. To do it here, run "
+        "python scripts/test_litellm_versions.py.")
 
 
 @pytest.fixture(autouse=True)
