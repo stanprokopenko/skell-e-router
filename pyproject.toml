@@ -10,7 +10,7 @@ readme = "README.md"
 requires-python = ">=3.10"
 authors = [{ name = "Stan Prokopenko" }]
 dependencies = [
-    "litellm[mcp]>=1.43.0",
+    "litellm[mcp]>=1.100.1,!=1.107.0",
     "tenacity>=8.0.0",
     "google-genai>=1.0.0",  # Required for Gemini Deep Research Agent and direct SDK path
     "anthropic>=0.39.0",  # Required for direct Anthropic SDK path
