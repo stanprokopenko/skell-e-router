@@ -2,7 +2,7 @@
 
 ## Claude Opus 5.6 and Sonnet 5.6, 2026-12-21
 
-- [x] Released 3.63.0 with `claude-opus-5-6` and `claude-sonnet-5-6` (same prices as 5.5, effort low..max, default medium, thinking cannot be turned off) and the Sonnet 5.5 cache-read price fix ($0.10, 0.05x). Benchmarked at pinned low and high: Sonnet 5.6 high scores 93.97%, rank 2 of 147, at $0.0119 per prompt ([results](../../benchmark/docs/claude-opus-sonnet-5-6-benchmark-results.md)). No routing changed; that is Stan's call.
+- [x] Released 3.63.0 with `claude-opus-5-6` and `claude-sonnet-5-6` (same prices as 5.5, effort low..max, default medium, thinking cannot be turned off) and the Sonnet 5.5 cache-read price fix ($0.10, 0.05x). Benchmarked at pinned low and high: Sonnet 5.6 high scores 93.97%, rank 2 of 147, at $0.0119 per prompt ([results](../../benchmark/docs/claude-opus-sonnet-5-6-benchmark-results.md)). Outcome (Stan, 2026-12-21): the relay helper, epic-cleanup preset, summarizer and Houston's Opus crons moved to Opus 5.6; skell-e-web's RAG planner moved to Sonnet 5.6 low. skell-e-web's chat tiers, its "opus" nickname and caption translation stay on Opus 5.5, and the fast tier stays on Haiku 5.5, after the chat agent benchmark (skell-e-web `docs/claude-5-6-chat-agent-benchmark.md`) and a caption test (claude-orchestrator `docs/caption-model-test-2026-12-21.md`).
 - [ ] The shared default Python on Stan's PC and Solar Sailer's locks are on `3.62.0+solar1`, so the two new aliases do not resolve there until Solar Sailer moves its lock to 3.63.0 or later.
 
 ## Gemini Helium, 2026-12-19
