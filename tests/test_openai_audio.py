@@ -7,7 +7,6 @@ was billed as ~517,000 text tokens. Every test here runs offline.
 
 import base64
 import os
-from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
@@ -43,11 +42,8 @@ def chat_audio(data=B64, fmt="wav"):
 
 def transform(content):
     """Run the router's handler the same way complete_openai_responses does."""
-    request = _ResponsesHandler().transform_request(
-        model="openai/gpt-6.3-astra", messages=[{"role": "user", "content": content}],
-        optional_params={}, litellm_params={"custom_llm_provider": "openai"},
-        headers={}, litellm_logging_obj=SimpleNamespace(),
-    )
+    request = openai_responses._responses_request(
+        _ResponsesHandler(), "openai/gpt-6.3-astra", [{"role": "user", "content": content}], {})
     return request["input"]
 
 
