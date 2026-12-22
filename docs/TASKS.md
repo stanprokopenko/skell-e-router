@@ -1,5 +1,10 @@
 # Active Tasks & Deferred Follow-ups
 
+## Claude Opus 5.6 and Sonnet 5.6, 2026-12-21
+
+- [x] Released 3.63.0 with `claude-opus-5-6` and `claude-sonnet-5-6` (same prices as 5.5, effort low..max, default medium, thinking cannot be turned off) and the Sonnet 5.5 cache-read price fix ($0.10, 0.05x). Benchmarked at pinned low and high: Sonnet 5.6 high scores 93.97%, rank 2 of 147, at $0.0119 per prompt ([results](../../benchmark/docs/claude-opus-sonnet-5-6-benchmark-results.md)). No routing changed; that is Stan's call.
+- [ ] The shared default Python on Stan's PC and Solar Sailer's locks are on `3.62.0+solar1`, so the two new aliases do not resolve there until Solar Sailer moves its lock to 3.63.0 or later.
+
 ## Gemini Helium, 2026-12-19
 
 - [x] Released 3.61.0 with `gemini-helium` (GA December 18, free and paid tiers, Google's successor to `gemini-4-hydrogen` at the same $1.50/$7.50/$0.075 per 1M flat, 1M context, 65,536 max output, thinking level minimal/low/medium/high/xhigh, default high). Google's id has no "4"; `gemini-4-helium` is an alias because Google's API answers it with the same model. Benchmarked at pinned minimal, low, high and xhigh in the benchmark repo: low scores 92.30% (rank 27 of 143) at $0.0081 per prompt with a 2.0 second median, 1.9 points above Hydrogen low, 18% cheaper and almost twice as fast ([results](../../benchmark/docs/gemini-helium-benchmark-results.md)).
