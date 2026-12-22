@@ -13,6 +13,7 @@ here runs offline.
 """
 
 import json
+import time
 
 import httpx
 import pytest
@@ -63,22 +64,50 @@ EVENTS = [
 ]
 
 
+def sse(events):
+    stream = "".join(f"event: {e['event_type']}\ndata: {json.dumps(e)}\n\n" for e in events)
+    return httpx.Response(200, content=stream.encode(), headers={"content-type": "text/event-stream"})
+
+
 @pytest.fixture
 def google(monkeypatch):
-    """A stand-in for Google behind the real SDK. ``google.final`` is what GET returns."""
+    """A stand-in for Google behind the real SDK.
+
+    ``final`` is what a plain GET returns, ``events`` what the POST streams,
+    ``start`` what the POST returns without streaming and ``resumes`` what each
+    resumed stream sends, in order; the last one repeats.
+    A list is a stream of events and a dict a JSON reply. An exception is
+    raised in the transport, and a function is called for its reply.
+    """
     class Google:
         final = FINISHED
+        events = EVENTS
+        start = STARTED
+        resumes = [[]]
         requests = []
+        seen = []
+        times = []  # when each request arrived
+
+    def reply(item):
+        if isinstance(item, Exception):
+            raise item
+        if callable(item):
+            item = item()
+        if isinstance(item, httpx.Response):
+            return item
+        return sse(item) if isinstance(item, list) else httpx.Response(200, json=item)
 
     def answer(request):
         body = json.loads(request.content) if request.content else {}
         Google.requests.append((request.method, request.url.path, body))
+        Google.seen.append(request)
+        Google.times.append(time.monotonic())
         if request.method == "GET":
-            return httpx.Response(200, json=Google.final)
-        if body.get("stream"):
-            stream = "".join(f"event: {e['event_type']}\ndata: {json.dumps(e)}\n\n" for e in EVENTS)
-            return httpx.Response(200, content=stream.encode(), headers={"content-type": "text/event-stream"})
-        return httpx.Response(200, json=STARTED)
+            if request.url.params.get("stream") == "true":
+                resumes = Google.resumes
+                return reply(resumes.pop(0) if len(resumes) > 1 else resumes[0])
+            return reply(Google.final)
+        return reply(Google.events if body.get("stream") else Google.start)
 
     real_client = genai.Client
 
@@ -86,7 +115,7 @@ def google(monkeypatch):
         options = {**kwargs["http_options"], "client_args": {"transport": httpx.MockTransport(answer)}}
         return real_client(*args, **{**kwargs, "http_options": options})
 
-    Google.requests = []
+    Google.requests, Google.seen, Google.times, Google.resumes = [], [], [], [[]]
     monkeypatch.setattr(genai, "Client", build)
     monkeypatch.setattr(dr, "RECONNECT_DELAY", 0)
     monkeypatch.setattr(dr, "STREAM_POLL_INTERVAL", 0)
@@ -170,3 +199,344 @@ def test_a_reported_error_list_marks_the_result(google):
     result = get_research_status(ID, config=KEY)
     assert result.error == "The provider reported a research error."
     assert "boom" not in str(result.to_dict() if hasattr(result, "to_dict") else result.error)
+
+
+# Review round 1, 2026-12-22. Each test below failed on fc852bf for at least one
+# of the two streaming entry points, on google-genai 2.23.0 and 3.12.0.
+
+BOTH = pytest.mark.parametrize("entry", ["ask", "generator"])
+THOUGHT_EVENT_ID = "v1_MF90aG91Z2h0XzI4"
+PLAN = "I will read the NASA mission page.\n\n"
+COMPLETED = {"event_type": "interaction.completed", "interaction": {**STARTED, "status": "completed", "usage": USAGE}}
+RETRYABLE_ERROR = {"event_type": "error", "error": {"code": "gateway_timeout", "message": "deadline expired"}}
+PERMANENT_ERROR = {"event_type": "error", "error": {"code": "invalid_argument", "message": "bad request"}}
+
+
+def not_found():
+    return httpx.Response(404, json={"error": {"code": 404, "message": "not found", "status": "NOT_FOUND"}})
+
+
+def unavailable():
+    return httpx.Response(503, json={"error": {"code": 503, "message": "unavailable", "status": "UNAVAILABLE"}})
+
+
+class Trickle(httpx.SyncByteStream):
+    """A stream body that sends one event every ``pause`` seconds."""
+
+    def __init__(self, events, pause):
+        self.events, self.pause = events, pause
+
+    def __iter__(self):
+        for event in self.events:
+            yield f"event: {event['event_type']}\ndata: {json.dumps(event)}\n\n".encode()
+            time.sleep(self.pause)
+
+
+def text_delta(index, text, **extra):
+    return {"event_type": "step.delta", "index": index, "delta": {"type": "text", "text": text}, **extra}
+
+
+def run_stream(entry, timeout=20):
+    """Run one streamed research through a public entry point. Returns (result, events)."""
+    events = []
+    if entry == "ask":
+        result = ask_deep_research(QUESTION, config=KEY, stream=True, resolve_citations=False, timeout=timeout,
+                                   on_progress=lambda kind, content: events.append((kind, content)))
+        return result, events
+    generator = stream_deep_research(QUESTION, config=KEY, timeout=timeout)
+    while True:
+        try:
+            events.append(next(generator))
+        except StopIteration as finished:
+            return finished.value, events
+
+
+def failed_stream(entry, timeout=20):
+    with pytest.raises(DeepResearchError) as raised:
+        run_stream(entry, timeout)
+    return raised.value
+
+
+def count(google, kind):
+    """Requests of one kind: "start" (POST), "resume" (GET of the stream) or "read" (plain GET)."""
+    kinds = ["start" if r.method == "POST" else "resume" if r.url.params.get("stream") == "true" else "read"
+             for r in google.seen]
+    return kinds.count(kind)
+
+
+# Finding 1: the final read ran inside the loop that starts research.
+
+@BOTH
+@pytest.mark.parametrize("failure", ["type_error", "not_found"])
+def test_a_failed_final_read_never_starts_research_again(google, entry, failure):
+    """A TypeError from the final read started three research tasks for one question."""
+    google.final = TypeError("'NoneType' object is not iterable") if failure == "type_error" else not_found
+    result, _ = run_stream(entry)
+    assert (count(google, "start"), count(google, "read")) == (1, 1)
+    assert (result.status, result.text, result.id) == ("completed", REPORT, ID)
+    assert result.usage.total_tokens == 58628
+
+
+@BOTH
+def test_research_is_started_once_when_the_start_fails(google, entry):
+    google.events = TypeError("'NoneType' object is not iterable")
+    assert failed_stream(entry).code == "STREAM_FAILED"
+    assert len(google.requests) == 1
+
+
+def test_a_failing_progress_callback_stops_the_stream_and_names_the_task(google):
+    """The old loops caught the caller's error and reconnected until the timeout."""
+    def explode(kind, content):
+        raise RuntimeError("caller bug")
+
+    with pytest.raises(DeepResearchError) as raised:
+        ask_deep_research(QUESTION, config=KEY, stream=True, resolve_citations=False, timeout=3, on_progress=explode)
+    error = raised.value
+    assert (error.code, error.details["interaction_id"]) == ("CALLBACK_ERROR", ID)
+    assert isinstance(error.__cause__, RuntimeError)
+    assert len(google.requests) == 1
+
+
+@pytest.mark.parametrize("entry", ["ask", "generator", "poll"])
+def test_a_start_google_rejects_is_sent_once(google, entry):
+    """google-genai resends a request after a 5xx reply by itself: 4 POSTs on 2.23.0, 5 on 3.12.0.
+
+    Google may have accepted the task before the error reply, so each resend
+    could be another paid task.
+    """
+    google.events = google.start = unavailable
+    with pytest.raises(DeepResearchError) as raised:
+        if entry == "poll":
+            ask_deep_research(QUESTION, config=KEY, poll_interval=0, timeout=5, resolve_citations=False)
+        else:
+            run_stream(entry, timeout=5)
+    assert raised.value.details["status_code"] == 503
+    assert len(google.requests) == 1
+
+
+# Finding 2: the final read had no timeout and was left out of the duration.
+
+@BOTH
+def test_the_final_read_is_held_to_the_callers_time_limit(google, entry):
+    def slow():
+        time.sleep(4)
+        return httpx.Response(200, json=FINISHED)
+
+    google.final = slow
+    result, _ = run_stream(entry, timeout=1)
+    waited = time.monotonic() - google.times[0]  # from the request that started the research
+
+    limits = google.seen[-1].extensions["timeout"]
+    assert all(limit is not None and 0 < limit <= 1 for limit in limits.values())
+    assert waited < 3
+    # The stream had already delivered the whole report, so it is not lost.
+    assert (result.status, result.text) == ("completed", REPORT)
+    assert result.duration_seconds >= 0.9
+
+
+@BOTH
+def test_the_final_read_counts_in_the_duration(google, entry):
+    def slow():
+        time.sleep(0.5)
+        return httpx.Response(200, json=FINISHED)
+
+    google.final = slow
+    result, _ = run_stream(entry)
+    assert_full_report(result)
+    assert result.duration_seconds >= 0.5
+
+
+@BOTH
+def test_a_stream_that_outlasts_the_time_limit_is_stopped(google, entry):
+    events = [EVENTS[0], EVENTS[2]] + [EVENTS[3]] * 40  # a thought every 0.1 s for 4 s, never a closing event
+    google.events = lambda: httpx.Response(
+        200, stream=Trickle(events, 0.1), headers={"content-type": "text/event-stream"})
+    error = failed_stream(entry, timeout=0.5)
+    assert (error.code, error.details["interaction_id"]) == ("TIMEOUT", ID)
+    assert time.monotonic() - google.times[0] < 3
+    assert len(google.requests) == 1
+
+
+# Finding 3: a stale or thin stored reply erased what the stream delivered.
+
+@BOTH
+def test_a_stale_stored_reply_does_not_erase_a_finished_report(google, entry):
+    google.final = STARTED
+    result, _ = run_stream(entry)
+    assert (result.status, result.text, result.id) == ("completed", REPORT, ID)
+    assert (result.usage.prompt_tokens, result.usage.completion_tokens, result.usage.total_tokens) == (
+        47463, 993, 58628)
+
+
+@BOTH
+def test_token_counts_from_the_stream_survive_a_stored_reply_without_them(google, entry):
+    google.final = {key: value for key, value in FINISHED.items() if key != "usage"}
+    result, _ = run_stream(entry)
+    assert_full_report(result)
+
+
+@BOTH
+@pytest.mark.parametrize("stored", ["stale", "incomplete"])
+def test_an_incomplete_stream_keeps_its_partial_text(google, entry, stored):
+    closing = {"event_type": "interaction.completed", "interaction": {**STARTED, "status": "incomplete", "usage": USAGE}}
+    google.events = EVENTS[:-1] + [closing]
+    google.final = STARTED if stored == "stale" else {**FINISHED, "status": "incomplete"}
+    result, _ = run_stream(entry)
+    assert (result.status, result.text) == ("incomplete", REPORT)
+    assert result.usage.total_tokens == 58628
+
+
+# Finding 4: the stream reconnected forever after a permanent error.
+
+@BOTH
+def test_a_permanent_stream_error_stops_the_stream(google, entry):
+    google.events = [EVENTS[0], PERMANENT_ERROR]
+    google.resumes = [not_found]
+    error = failed_stream(entry, timeout=3)
+    assert (error.code, error.details["interaction_id"]) == ("STREAM_ERROR", ID)
+    assert len(google.requests) == 1
+
+
+@BOTH
+def test_a_resume_google_rejects_stops_the_stream(google, entry):
+    google.events = [EVENTS[0], RETRYABLE_ERROR]
+    google.resumes = [not_found]
+    error = failed_stream(entry, timeout=3)
+    assert (error.code, error.details["status_code"], error.details["interaction_id"]) == (
+        "PROVIDER_ERROR", 404, ID)
+    assert (count(google, "start"), count(google, "resume"), count(google, "read")) == (1, 1, 0)
+
+
+@BOTH
+def test_reconnecting_ends_when_google_rejects_the_status_read(google, entry):
+    google.events = [EVENTS[0], RETRYABLE_ERROR]
+    google.final = not_found
+    error = failed_stream(entry, timeout=10)
+    assert (error.code, error.details["interaction_id"], error.details["status_code"]) == ("STREAM_FAILED", ID, 404)
+    assert (count(google, "start"), count(google, "resume"), count(google, "read")) == (
+        1, dr.RECONNECTS_BEFORE_STATUS_READ, 1)
+
+
+@BOTH
+@pytest.mark.parametrize("resume", ["nothing", "an error event"])
+def test_a_finished_task_is_read_when_its_stream_cannot_be_resumed(google, entry, resume):
+    google.events = [EVENTS[0], RETRYABLE_ERROR]
+    google.resumes = [[] if resume == "nothing" else [RETRYABLE_ERROR]]
+    result, _ = run_stream(entry, timeout=10)
+    assert_full_report(result)
+    assert (count(google, "start"), count(google, "resume"), count(google, "read")) == (
+        1, dr.RECONNECTS_BEFORE_STATUS_READ, 1)
+
+
+@BOTH
+def test_a_passing_fault_on_the_status_read_does_not_drop_the_task(google, entry):
+    faults = [httpx.ConnectError("network down")]
+
+    def status():
+        if faults:
+            raise faults.pop()
+        return httpx.Response(200, json=FINISHED)
+
+    google.events = [EVENTS[0], RETRYABLE_ERROR]
+    google.final = status
+    result, _ = run_stream(entry, timeout=20)
+    assert_full_report(result)
+    assert (count(google, "start"), count(google, "resume"), count(google, "read")) == (
+        1, 2 * dr.RECONNECTS_BEFORE_STATUS_READ, 2)
+
+
+@BOTH
+def test_reconnecting_to_a_running_task_stops_at_the_time_limit(google, entry, monkeypatch):
+    monkeypatch.setattr(dr, "RECONNECT_DELAY", 0.01)
+    monkeypatch.setattr(dr, "STREAM_POLL_INTERVAL", 0.01)
+    google.events = [EVENTS[0], RETRYABLE_ERROR]
+    google.final = STARTED  # Google reports the task as running, so the router keeps trying
+    error = failed_stream(entry, timeout=1)
+    assert (error.code, error.details["interaction_id"]) == ("TIMEOUT", ID)
+    assert count(google, "start") == 1
+    assert count(google, "resume") > dr.RECONNECTS_BEFORE_STATUS_READ
+    assert count(google, "read") >= 1
+
+
+# Finding 5: a reconnect doubled the report, and planning text joined it.
+
+@BOTH
+def test_a_replayed_report_is_not_doubled(google, entry):
+    """The connection drops just before the closing event and resumes from the thought."""
+    google.events = EVENTS[:7]  # through the report's text
+    google.resumes = [EVENTS[4:]]  # Google replays everything after the thought
+    google.final = {**STARTED, "status": "completed", "usage": USAGE}  # no steps stored
+    result, events = run_stream(entry)
+
+    assert result.text == REPORT
+    assert [content for kind, content in events if kind == "text"] == [REPORT]
+    assert [content for kind, content in events if kind == "start"] == [ID]
+    resume = next(r for r in google.seen if r.url.params.get("stream") == "true")
+    assert resume.url.params["last_event_id"] == THOUGHT_EVENT_ID
+    assert count(google, "start") == 1
+
+
+def step(kind, text):
+    if kind == "thought":
+        return {"type": "thought", "signature": "", "summary": [{"type": "text", "text": text}]}
+    return {"type": kind, "content": [{"type": "text", "text": text}]}
+
+
+@pytest.mark.parametrize("entry", ["ask", "generator", "poll", "status"])
+def test_the_report_is_the_output_after_the_question(google, entry):
+    """One rule for every path and SDK: the one google-genai 3.12 uses for output_text.
+
+    Text the model wrote before and after a thought is one answer. Output from
+    before the question is not part of it. fc852bf joined every model_output
+    step in a stream event, and google-genai 2.x drops the part before the thought.
+    """
+    steps = [step("model_output", "An earlier answer."), step("user_input", QUESTION),
+             step("model_output", PLAN), step("thought", THOUGHT), step("model_output", REPORT)]
+    google.final = {**FINISHED, "steps": steps}
+    closing = {"event_type": "interaction.completed",
+               "interaction": {**STARTED, "status": "completed", "usage": USAGE, "steps": steps}}
+    google.events = EVENTS[:-1] + [closing]
+    if entry == "status":
+        result = get_research_status(ID, config=KEY)
+    elif entry == "poll":
+        result = ask_deep_research(QUESTION, config=KEY, poll_interval=0, resolve_citations=False)
+    else:
+        result, _ = run_stream(entry)
+    assert result.text == PLAN + REPORT
+
+
+@BOTH
+def test_streamed_steps_give_the_same_report_as_stored_steps(google, entry):
+    google.events = [
+        EVENTS[0],
+        {"event_type": "step.start", "index": 0, "step": {"type": "model_output"}},
+        text_delta(0, PLAN),
+        {"event_type": "step.stop", "index": 0},
+        {"event_type": "step.start", "index": 1, "step": {"type": "thought"}},
+        EVENTS[3] | {"index": 1},
+        {"event_type": "step.stop", "index": 1},
+        {"event_type": "step.start", "index": 2, "step": {"type": "model_output"}},
+        text_delta(2, REPORT),
+        {"event_type": "step.stop", "index": 2},
+        COMPLETED,
+    ]
+    google.final = STARTED  # the stored copy is stale, so the streamed steps decide
+    result, _ = run_stream(entry)
+    assert result.text == PLAN + REPORT
+
+
+@BOTH
+@pytest.mark.parametrize("stored_report", [True, False])
+def test_a_report_cut_by_a_reconnect_needs_the_stored_copy(google, entry, stored_report):
+    """Half the report arrives, the connection drops, and the rest arrives on a resume."""
+    half = len(REPORT) // 2
+    google.events = EVENTS[:6] + [text_delta(1, REPORT[:half], event_id="v1_bWlk")]
+    google.resumes = [[text_delta(1, REPORT[half:]), {"event_type": "step.stop", "index": 1}, COMPLETED]]
+    if stored_report:
+        result, _ = run_stream(entry)
+        assert_full_report(result)
+    else:
+        google.final = STARTED
+        error = failed_stream(entry)
+        assert (error.code, error.details["interaction_id"]) == ("REPORT_UNAVAILABLE", ID)
+    assert count(google, "start") == 1

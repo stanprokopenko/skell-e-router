@@ -282,6 +282,7 @@ def test_deep_research_public_errors(monkeypatch, credentials, capsys, caplog, a
 def test_deep_research_provider_error_payload(monkeypatch, credentials, capsys, caplog, stream):
     client = MagicMock()
     monkeypatch.setattr(research, "_get_client", lambda _: client)
+    monkeypatch.setattr(research, "_get_start_client", lambda _: client)
     client.interactions.create.return_value = (
         iter([SimpleNamespace(event_type="error", error=diagnostic())]) if stream else
         SimpleNamespace(id="safe-id"))
@@ -296,6 +297,7 @@ def test_deep_research_provider_error_payload(monkeypatch, credentials, capsys, 
 def test_deep_research_lazy_failure_logs(monkeypatch, credentials, capsys, caplog):
     client = MagicMock()
     monkeypatch.setattr(research, "_get_client", lambda _: client)
+    monkeypatch.setattr(research, "_get_start_client", lambda _: client)
     monkeypatch.setattr(research.time, "sleep", lambda _: None)
     error = provider_failure(router.DeepResearchError)
 
@@ -313,6 +315,7 @@ def test_deep_research_lazy_failure_logs(monkeypatch, credentials, capsys, caplo
 def test_deep_research_reconnect_logs_and_failed_result(monkeypatch, credentials, capsys, caplog):
     client = MagicMock()
     monkeypatch.setattr(research, "_get_client", lambda _: client)
+    monkeypatch.setattr(research, "_get_start_client", lambda _: client)
     monkeypatch.setattr(research.time, "sleep", lambda _: None)
     failed = make_interaction(status="failed", error=diagnostic())
     # A provider object can include error details in its debug representation.

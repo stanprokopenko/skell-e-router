@@ -956,7 +956,7 @@ result = ask_deep_research(
 )
 ```
 
-**Note:** The router automatically handles transient errors like `gateway_timeout` during streaming. If Google's API times out mid-research, the router reconnects and continues from where it left off - no action required from your code.
+**Note:** The router automatically handles transient errors like `gateway_timeout` during streaming. If Google's API times out mid-research, the router reconnects and continues from where it left off - no action required from your code. See [Automatic Reconnection](#automatic-reconnection) for when it stops.
 
 ### Follow-up Questions
 
@@ -1077,34 +1077,53 @@ json_output = json.dumps(data, indent=2)
 
 The router automatically handles transient streaming errors (like `gateway_timeout`, `connection_reset`, `unavailable`). When these occur mid-research, it reconnects and continues from where it left off. This means your streaming code doesn't need special error handling for network interruptions.
 
+Every call starts research once. Starting is the paid step, so the router sends that request a single time, with the SDK's own automatic resend switched off for it: a broken stream is resumed by interaction id, and a failed start raises an error instead of trying again. After a reconnect the caller gets each piece of report text once.
+
+Reconnecting stops when:
+
+- the `timeout` passes (`TIMEOUT`). `stream_deep_research()` takes `timeout` too, 3600 seconds by default.
+- Google rejects the resume, for example with 404 (`PROVIDER_ERROR` with `details["status_code"]`), or sends an error the router does not treat as transient (`STREAM_ERROR`).
+- the stored task shows there is nothing to wait for. After every 10 reconnects the router reads the stored task. It returns a finished task, keeps reconnecting while Google reports `in_progress` or the read fails for a passing reason, and raises `STREAM_FAILED` when Google rejects the read or reports any other state.
+
+The report comes from the task Google stores, read once after the stream closes and inside the same `timeout`. If that read fails or returns an older state, the router returns the report it streamed, with the status and token counts from the closing event. It does that only when the report arrived whole on one connection. Otherwise it raises `REPORT_UNAVAILABLE`.
+
+The report text is everything the model wrote after the question: each `model_output` step after the last `user_input`, with thought steps skipped. This is the rule google-genai 3.12 uses for `output_text`, and the router applies it on every SDK version, when polling and when streaming.
+
 ### Error Handling
 
 | Code | Description |
 |------|-------------|
 | `TIMEOUT` | Research exceeded timeout limit |
 | `RESEARCH_FAILED` | The research task failed |
-| `STREAM_FAILED` | Stream failed after exhausting reconnection attempts |
+| `STREAM_FAILED` | The stream could not start, or stopped and could not be resumed |
 | `STREAM_ERROR` | Non-retryable streaming error |
+| `REPORT_UNAVAILABLE` | The research finished but the router could not read a complete report |
+| `CALLBACK_ERROR` | Your `on_progress` callback raised. The original error is the `__cause__` |
 | `PROVIDER_ERROR` | API error from Gemini (may be transient) |
 | `MISSING_API_KEY` | GEMINI_API_KEY not found (in `config`, env or 1Password) |
 | `MISSING_DEPENDENCY` | google-genai package not installed |
 
-**Note:** `PROVIDER_ERROR` can occur occasionally due to transient API issues. Implement retry logic if needed:
+**Note:** Once research has started, the error carries `details["interaction_id"]`. The task keeps running at Google and is billed either way, so read it with `get_research_status()` instead of asking again. Calling `ask_deep_research()` a second time starts and bills a new task.
 
 ```python
-from skell_e_router import ask_deep_research, DeepResearchError
+from skell_e_router import ask_deep_research, get_research_status, DeepResearchError
 import time
 
-def research_with_retry(query, max_retries=3):
-    for attempt in range(max_retries):
-        try:
-            return ask_deep_research(query)
-        except DeepResearchError as e:
-            if e.code == "PROVIDER_ERROR" and attempt < max_retries - 1:
-                print(f"Provider error, retrying ({attempt + 1}/{max_retries})...")
-                time.sleep(5)
-            else:
-                raise
+def research(query, wait_seconds=600):
+    try:
+        return ask_deep_research(query, stream=True)
+    except DeepResearchError as e:
+        interaction_id = e.details.get("interaction_id")
+        if not interaction_id:
+            raise  # research never started
+    # The task exists. Read it; do not start another.
+    deadline = time.time() + wait_seconds
+    while time.time() < deadline:
+        result = get_research_status(interaction_id)
+        if result.status != "in_progress":
+            return result
+        time.sleep(10)
+    raise TimeoutError(f"Research {interaction_id} is still running")
 ```
 
 ---

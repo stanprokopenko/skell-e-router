@@ -416,7 +416,9 @@ class TestAskDeepResearchConfig:
                 resolve_citations=False,
             )
 
-        mock_genai.Client.assert_called_once_with(api_key=FAKE_GEMINI_KEY, http_options={"api_version": "v1beta"})
+        # One client for reads and one that never resends, for the request that starts research.
+        assert [call.kwargs["api_key"] for call in mock_genai.Client.call_args_list] == [FAKE_GEMINI_KEY] * 2
+        assert [call.kwargs["http_options"]["api_version"] for call in mock_genai.Client.call_args_list] == ["v1beta"] * 2
 
     @patch("skell_e_router.gemini_deep_research.genai")
     @patch("skell_e_router.gemini_deep_research.GENAI_AVAILABLE", True)

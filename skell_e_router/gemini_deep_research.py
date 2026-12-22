@@ -4,6 +4,7 @@
 # This bypasses LiteLLM since it doesn't support the Interactions API
 
 import re
+import threading
 import time
 from dataclasses import dataclass, field
 from typing import Callable, Generator, Any
@@ -116,8 +117,14 @@ DEFAULT_AGENT = "deep-research-preview-04-2026"
 _START_EVENTS = ("interaction.created", "interaction.start")
 _DELTA_EVENTS = ("step.delta", "content.delta")
 _COMPLETE_EVENTS = ("interaction.completed", "interaction.complete")
+_STEP_START_EVENTS = ("step.start", "content.start")
+_STEP_STOP_EVENTS = ("step.stop", "content.stop")
 # Statuses after which Google does no more work on a research task.
 _ENDED_WITHOUT_REPORT = ("failed", "cancelled", "budget_exceeded")
+# Statuses after which Google keeps a report, or the part of one it wrote.
+_REPORT_STATUSES = ("completed", "incomplete")
+# Failure categories from errors.provider_error that a retry cannot fix.
+_PERMANENT_CATEGORIES = ("authentication", "permission", "invalid_request", "dependency")
 
 
 @dataclass
@@ -137,6 +144,9 @@ DEFAULT_POLL_INTERVAL = 10.0  # seconds
 DEFAULT_TIMEOUT = 3600.0  # 60 minutes (max research time)
 RECONNECT_DELAY = 2.0  # seconds for initial connection retries
 STREAM_POLL_INTERVAL = 10.0  # seconds between reconnection attempts (matches poll_interval)
+RECONNECTS_BEFORE_STATUS_READ = 10  # after this many reconnects the stored task is read to see if it still runs
+_NEVER_SENT_STATUS = 599  # see _get_start_client
+FINAL_READ_TIMEOUT = 60.0  # seconds allowed for reading the stored interaction after a stream
 
 # Transient errors that should trigger automatic reconnection
 RETRYABLE_ERRORS = [
@@ -173,13 +183,31 @@ def _check_api_key(config: dict | None = None) -> str:
     return api_key
 
 
-def _get_client(config: dict | None = None) -> "genai.Client":
-    """Create and return a Google GenAI client."""
+def _build_client(config: dict | None, http_options: dict) -> "genai.Client":
     _check_genai_available()
     api_key = _check_api_key(config)
-    return call_provider(
-        lambda: genai.Client(api_key=api_key, http_options={"api_version": GEMINI_API_VERSION}),
-        DeepResearchError)
+    return call_provider(lambda: genai.Client(api_key=api_key, http_options=http_options), DeepResearchError)
+
+
+def _get_client(config: dict | None = None) -> "genai.Client":
+    """Create and return a Google GenAI client."""
+    return _build_client(config, {"api_version": GEMINI_API_VERSION})
+
+
+def _get_start_client(config: dict | None = None) -> "genai.Client":
+    """Client for the one request that starts research. The SDK must not resend it.
+
+    google-genai resends a request by itself after a 408, 409, 429 or 5xx
+    reply: three more times on 2.23.0 and four more on 3.12.0. A resent start
+    can create another paid task. On this client a request goes out once.
+    Reads are safe to repeat and keep the SDK's retries through ``_get_client``.
+    """
+    return _build_client(config, {
+        "api_version": GEMINI_API_VERSION,
+        # ``attempts`` alone still leaves one resend on google-genai 2.x, so the
+        # list of statuses the SDK may retry is narrowed to one Google never sends.
+        "retry_options": {"attempts": 1, "http_status_codes": [_NEVER_SENT_STATUS]},
+    })
 
 
 def _extract_usage(interaction) -> DeepResearchUsage | None:
@@ -236,30 +264,60 @@ def _extract_citations(interaction) -> list:
     return citations or []
 
 
-def _step_text(step) -> str:
-    """Text a model_output step carries, or an empty string."""
-    if getattr(step, 'type', None) != "model_output":
-        return ""
-    content = getattr(step, 'content', None)
-    parts = content if isinstance(content, (list, tuple)) else ()
-    return "".join(part.text for part in parts
-                   if getattr(part, 'type', None) == "text" and isinstance(getattr(part, 'text', None), str))
+def _report_text(steps) -> str:
+    """Join the text of the final answer from an interaction's steps.
+
+    This is the rule google-genai 3.12 uses for ``output_text``, applied here
+    so every SDK version gives the same report. Reading back from the end: the
+    text of each model_output step after the last user_input. Thought steps
+    are skipped. Any other step, or a part that is not text, ends the answer
+    once it has begun. google-genai 2.x ends it at a thought instead, which can
+    drop the first part of a report the model wrote around a thought.
+    """
+    parts = []
+    for step in reversed(steps):
+        kind = getattr(step, 'type', None)
+        if kind == "user_input":
+            break
+        if kind == "thought":
+            continue
+        if kind != "model_output":
+            if parts:
+                break
+            continue
+        content = getattr(step, 'content', None)
+        if not isinstance(content, (list, tuple)):
+            continue
+        ended = False
+        for part in reversed(content):
+            if getattr(part, 'type', None) != "text":
+                if parts:
+                    ended = True
+                    break
+                continue
+            text = getattr(part, 'text', None)
+            parts.append(text if isinstance(text, str) else "")
+        if ended:
+            break
+    return "".join(reversed(parts))
 
 
 def _extract_text(interaction) -> str | None:
     """Extract the final text output from an interaction.
 
-    Google sends the report as ``steps``; the SDK also joins it into
-    ``output_text``. Before that the report was the last of ``outputs``.
+    Google sends the report as ``steps``. The SDK also joins it into
+    ``output_text``, by a rule that changed between 2.x and 3.x and not on the
+    interaction inside a stream event, so the steps are read here first.
+    Before steps the report was the last of ``outputs``.
     """
+    steps = getattr(interaction, 'steps', None)
+    if isinstance(steps, (list, tuple)):
+        text = _report_text(steps)
+        if text:
+            return text
     text = getattr(interaction, 'output_text', None)
     if isinstance(text, str) and text:
         return text
-    steps = getattr(interaction, 'steps', None)
-    if isinstance(steps, (list, tuple)):
-        text = "".join(_step_text(step) for step in steps)
-        if text:
-            return text
     outputs = getattr(interaction, 'outputs', [])
     if outputs:
         last_output = outputs[-1]
@@ -281,25 +339,6 @@ def _outputs_or_steps(interaction) -> list:
     outputs = list(getattr(interaction, 'outputs', None) or [])
     steps = getattr(interaction, 'steps', None)
     return outputs or (list(steps) if isinstance(steps, (list, tuple)) else [])
-
-
-def _finished_stream_result(client, interaction_id, final_interaction, streamed_text: str,
-                            duration_seconds: float) -> "DeepResearchResult":
-    """Result for a stream that reached its closing event.
-
-    The closing event names the interaction but does not always carry the
-    report. Read the stored interaction when it is missing, and keep the text
-    that was streamed if Google returns none there either.
-    """
-    interaction = final_interaction
-    missing = interaction is None or (
-        getattr(interaction, 'status', None) == "completed" and not _extract_text(interaction))
-    if missing and interaction_id:
-        interaction = client.interactions.get(interaction_id)
-    result = _build_result(interaction, duration_seconds)
-    if not result.text and streamed_text and result.status == "completed":
-        result.text = streamed_text
-    return result
 
 
 def _build_result(interaction, duration_seconds: float | None = None) -> DeepResearchResult:
@@ -613,6 +652,317 @@ def _is_retryable_error(error_msg: str) -> bool:
     return any(err in error_lower for err in RETRYABLE_ERRORS)
 
 
+@dataclass
+class _StreamStep:
+    """One step of a research stream."""
+    type: str | None  # "model_output", "thought", ...; None when no start event named it
+    connection: int  # the connection its first event arrived on
+    text: str = ""
+    split: bool = False  # its text arrived over more than one connection
+    closed: bool = False  # it ended on the connection it began on
+
+
+class _StreamRun:
+    """What one research stream has delivered. Both streaming entry points read through it."""
+
+    def __init__(self):
+        self.interaction_id = None
+        self.last_event_id = None
+        self.closing = None  # the interaction named by the closing event
+        self.closed = False  # a closing event arrived
+        self.error = None  # "retryable" or "permanent" once the connection sent an error event
+        self.connection = 0  # 0 is the stream that started the research; each resume adds one
+        self.stored = None  # (interaction, error) once the stored task was read after reconnects failed
+        self.steps: dict[int, _StreamStep] = {}
+        self._sent: dict[int, int] = {}  # characters of each step already given to the caller
+
+    def take(self, chunk):
+        """Record one stream event and yield the (kind, content) pairs the caller sees."""
+        kind = getattr(chunk, 'event_type', None)
+        if getattr(chunk, 'event_id', None):
+            self.last_event_id = chunk.event_id
+        index = getattr(chunk, 'index', None)
+        index = index if isinstance(index, int) else 0
+
+        if kind in _START_EVENTS:
+            # A resumed stream can replay the start. The caller hears of it once.
+            if self.interaction_id is None:
+                self.interaction_id = chunk.interaction.id
+                yield ("start", self.interaction_id)
+
+        elif kind in _STEP_START_EVENTS:
+            # A replayed step starts over, so its text replaces what was collected.
+            self.steps[index] = _StreamStep(getattr(getattr(chunk, 'step', None), 'type', None), self.connection)
+
+        elif kind in _DELTA_EVENTS:
+            delta = getattr(chunk, 'delta', None)
+            delta_type = getattr(delta, 'type', None)
+            if delta_type == "text":
+                text = getattr(delta, 'text', None)
+                step = self.steps.get(index)
+                if step is None:
+                    # No start event: the older stream shape, or a resume that opened mid-step.
+                    step = self.steps[index] = _StreamStep(None, self.connection, split=self.connection > 0)
+                elif step.connection != self.connection:
+                    step.split = True
+                step.text += text if isinstance(text, str) else ""
+                sent = self._sent.get(index, 0)
+                if len(step.text) > sent:
+                    self._sent[index] = len(step.text)
+                    yield ("text", step.text[sent:])
+            elif delta_type == "thought_summary":
+                thought = getattr(getattr(delta, 'content', None), 'text', None)
+                yield ("thought", thought if isinstance(thought, str) else "")
+
+        elif kind in _STEP_STOP_EVENTS:
+            step = self.steps.get(index)
+            if step is not None and step.connection == self.connection:
+                step.closed = True
+
+        elif kind in _COMPLETE_EVENTS:
+            self.closing = getattr(chunk, 'interaction', None)
+            self.closed = True
+            for step in self.steps.values():
+                if step.connection == self.connection:
+                    step.closed = True
+
+        elif kind == "error":
+            retryable = _is_retryable_error(str(getattr(chunk, 'error', "")))
+            self.error = "retryable" if retryable else "permanent"
+
+    def report(self) -> tuple[str, bool]:
+        """The streamed final answer, and whether all of it arrived whole.
+
+        The answer is picked by the rule in ``_report_text``. It is whole when
+        each of its steps began and ended on one connection. A step that a
+        reconnect cut in two can hold a gap or a repeat, so its text is not
+        returned as the report.
+        """
+        answer = []
+        collecting = False
+        for index in sorted(self.steps, reverse=True):
+            step = self.steps[index]
+            if step.type == "user_input":
+                break
+            if step.type == "thought" or (step.type is None and not step.text):
+                continue
+            if step.type not in ("model_output", None):
+                if collecting:
+                    break
+                continue
+            answer.append(step)
+            collecting = collecting or bool(step.text)
+        answer.reverse()
+        return "".join(step.text for step in answer), all(step.closed and not step.split for step in answer)
+
+
+def _timeout_error(interaction_id, start_time: float, timeout: float) -> DeepResearchError:
+    return DeepResearchError(
+        code="TIMEOUT",
+        message=f"Deep Research timed out after {timeout}s",
+        details={"interaction_id": interaction_id, "elapsed": time.time() - start_time}
+    )
+
+
+def _research_events(start_client, client, query: str, config: DeepResearchConfig, run: _StreamRun,
+                     start_time: float, timeout: float, reconnect_delay: float):
+    """Start one research task and yield its progress until the stream stops.
+
+    ``interactions.create`` runs once, on ``start_client``, and is never
+    repeated: starting research is the paid step, and a start that failed
+    halfway may still have created a task. Everything after it is a read on
+    ``client``. A broken stream is resumed by interaction id until the time
+    limit, for as long as Google reports the task as running. The function
+    returns when Google closes the stream, or when the stored task shows that
+    reconnecting is pointless; ``_finish_stream`` then builds the result.
+
+    Errors are raised after their ``except`` block ends, so no provider
+    exception rides along as ``__context__``.
+    """
+    deadline = start_time + timeout
+    error = None
+    stream = None
+    try:
+        # No request timeout here. If an SDK version resent a timed-out request,
+        # a timeout on this call would start a second task.
+        stream = start_client.interactions.create(
+            input=query,
+            agent=config.agent,
+            background=True,
+            stream=True,
+            agent_config={
+                "type": "deep-research",
+                "thinking_summaries": config.thinking_summaries
+            },
+            tools=config.tools
+        )
+    except Exception as exc:
+        error = provider_error(exc, DeepResearchError, code="STREAM_FAILED")
+    if error is not None:
+        raise error
+
+    while True:
+        run.error = None
+        error = None
+        timed_out = False
+        if stream is not None:
+            try:
+                for chunk in safe_iterator(stream, DeepResearchError):
+                    yield from run.take(chunk)
+                    if run.closed or run.error:
+                        break
+                    if time.time() > deadline:
+                        timed_out = True
+                        break
+            except DeepResearchError as exc:
+                error = exc
+            finally:
+                # Also runs when the caller stops reading, so no connection is left open.
+                _close_quietly(stream)
+
+        if run.closed:
+            return
+        if timed_out:
+            raise _timeout_error(run.interaction_id, start_time, timeout)
+        if run.error == "permanent" or (run.error and not run.interaction_id):
+            raise DeepResearchError(
+                code="STREAM_ERROR",
+                message="The provider reported a stream error.",
+                details={"interaction_id": run.interaction_id, "category": "provider_error"}
+            )
+        if error is not None and (
+                not run.interaction_id or error.details.get("category") in _PERMANENT_CATEGORIES):
+            error.details["interaction_id"] = run.interaction_id
+            raise error
+        if not run.interaction_id:
+            raise DeepResearchError(
+                code="STREAM_FAILED",
+                message="The research stream ended before Google named the task.",
+                details={"category": "provider_error"}
+            )
+
+        # From here on the task has an id and everything is a read.
+        if time.time() >= deadline:
+            raise _timeout_error(run.interaction_id, start_time, timeout)
+        if run.connection and run.connection % RECONNECTS_BEFORE_STATUS_READ == 0:
+            # The stream keeps breaking. Ask Google where the task stands, and go
+            # on only while it runs or the answer did not arrive: a paid task is
+            # not dropped over a passing fault, and a finished one is not waited on.
+            run.stored = _read_stored(client, run.interaction_id, deadline)
+            stored, failure = run.stored
+            if stored is not None:
+                keep_on = getattr(stored, 'status', None) == "in_progress"
+            else:
+                keep_on = failure.details.get("category") not in _PERMANENT_CATEGORIES
+            if not keep_on:
+                return
+            run.stored = None
+            if time.time() >= deadline:
+                raise _timeout_error(run.interaction_id, start_time, timeout)
+
+        yield ("status", "reconnecting")
+        time.sleep(max(0.0, min(reconnect_delay, deadline - time.time())))
+        run.connection += 1
+        stream = None
+        try:
+            stream = client.interactions.get(
+                id=run.interaction_id,
+                stream=True,
+                last_event_id=run.last_event_id,
+                timeout=max(deadline - time.time(), 0.001)
+            )
+        except Exception as exc:
+            error = provider_error(exc, DeepResearchError, details={"interaction_id": run.interaction_id})
+        if error is not None and error.details["category"] in _PERMANENT_CATEGORIES:
+            raise error
+
+
+def _close_quietly(stream):
+    """Release a stream's connection. A stream left early would hold it open."""
+    try:
+        close = getattr(stream, 'close', None)
+        if callable(close):
+            close()
+    except Exception:
+        pass
+
+
+def _read_stored(client, interaction_id: str, deadline: float):
+    """Read the stored interaction once, inside the time the caller has left.
+
+    Returns ``(interaction, None)`` or ``(None, error)``. The read runs on a
+    helper thread: the SDK resends a timed-out request by itself, so a request
+    timeout alone would not hold the caller's limit.
+    """
+    remaining = min(deadline - time.time(), FINAL_READ_TIMEOUT)
+    timed_out = DeepResearchError(
+        code="TIMEOUT", message="Provider request timed out.",
+        details={"interaction_id": interaction_id, "category": "timeout"})
+    if remaining <= 0:
+        return None, timed_out
+    box = {}
+
+    def read():
+        try:
+            box["interaction"] = client.interactions.get(interaction_id, timeout=remaining)
+        except Exception as exc:
+            box["error"] = provider_error(exc, DeepResearchError, details={"interaction_id": interaction_id})
+
+    reader = threading.Thread(target=read, daemon=True)
+    reader.start()
+    reader.join(remaining)
+    if "interaction" in box:
+        return box["interaction"], None
+    return None, box.get("error", timed_out)
+
+
+def _finish_stream(client, run: _StreamRun, start_time: float, timeout: float) -> DeepResearchResult:
+    """Build the result once the stream has stopped. It reads; it never starts research.
+
+    The closing event carries the status and the token counts, and not always
+    the report, so the stored interaction is read once. What the stream
+    delivered is kept when that read fails or returns an older state.
+    """
+    closing = run.closing
+    status = getattr(closing, 'status', None)
+    if closing is not None and (status not in _REPORT_STATUSES or _extract_text(closing)):
+        return _build_result(closing, time.time() - start_time)
+
+    stored, failure = run.stored or _read_stored(client, run.interaction_id, start_time + timeout)
+    failure_details = dict(failure.details) if failure is not None else {"category": "provider_error"}
+    failure_details["interaction_id"] = run.interaction_id
+
+    if closing is None:
+        # The stream stopped without a closing event, so the stored state decides.
+        status = getattr(stored, 'status', None)
+        if status not in _REPORT_STATUSES + _ENDED_WITHOUT_REPORT:
+            raise DeepResearchError(
+                code="STREAM_FAILED",
+                message="The research stream stopped before the task finished and could not be resumed.",
+                details={**failure_details, "status": status}
+            )
+        closing = stored
+
+    confirmed = stored is not None and getattr(stored, 'status', None) == status
+    result = _build_result(stored if confirmed else closing)
+    result.id = run.interaction_id or result.id
+    streamed, whole = run.report()
+    if not result.text and streamed and whole:
+        result.text = streamed
+    if result.usage is None:
+        result.usage = _extract_usage(closing)
+    if status == "completed" and not result.text and (streamed or not confirmed):
+        # Finished, but neither a stored report nor a whole streamed one is in hand.
+        raise DeepResearchError(
+            code="REPORT_UNAVAILABLE",
+            message="The research finished but its report could not be read. "
+                    "Read it with get_research_status() and the interaction id.",
+            details={**failure_details, "status": status}
+        )
+    result.duration_seconds = time.time() - start_time
+    return result
+
+
 def _stream_research(
     client: "genai.Client",
     query: str,
@@ -620,232 +970,48 @@ def _stream_research(
     on_progress: Callable | None,
     verbosity: str,
     start_time: float,
-    timeout: float = DEFAULT_TIMEOUT
+    timeout: float = DEFAULT_TIMEOUT,
+    start_client: "genai.Client | None" = None,
 ) -> DeepResearchResult:
-    """Stream research with automatic reconnection on failure."""
-    
-    interaction_id = None
-    last_event_id = None
-    collected_text = ""
-    is_complete = False
-    final_interaction = None
-    last_error = None  # Track last error for reporting if all retries fail
-    
-    def process_stream(stream) -> bool:
-        """Process events from a stream. Returns True if complete, False to retry."""
-        nonlocal interaction_id, last_event_id, collected_text, is_complete, final_interaction, last_error
-        
-        for chunk in stream:
-            # Capture Interaction ID from start event
-            if chunk.event_type in _START_EVENTS:
-                interaction_id = chunk.interaction.id
-                if on_progress:
-                    on_progress("start", interaction_id)
-                if verbosity in ("info", "debug"):
-                    print(f"  Research started: {interaction_id}")
-            
-            # Track event ID for reconnection
-            if hasattr(chunk, 'event_id') and chunk.event_id:
-                last_event_id = chunk.event_id
-            
-            # Handle content deltas
-            if chunk.event_type in _DELTA_EVENTS:
-                delta = chunk.delta
-                if hasattr(delta, 'type'):
-                    if delta.type == "text":
-                        text_chunk = delta.text if hasattr(delta, 'text') else ""
-                        collected_text += text_chunk
-                        if on_progress:
-                            on_progress("text", text_chunk)
-                        if verbosity == "debug":
-                            print(text_chunk, end="", flush=True)
-                    
-                    elif delta.type == "thought_summary":
-                        thought_text = ""
-                        if hasattr(delta, 'content') and hasattr(delta.content, 'text'):
-                            thought_text = delta.content.text
-                        if on_progress:
-                            on_progress("thought", thought_text)
-                        if verbosity in ("info", "debug"):
-                            print(f"  [Thinking] {thought_text}")
-            
-            # Handle completion
-            if chunk.event_type in _COMPLETE_EVENTS:
-                is_complete = True
-                if hasattr(chunk, 'interaction'):
-                    final_interaction = chunk.interaction
-                return True
-            
-            # Handle errors - check if retryable
-            if chunk.event_type == "error":
-                error_msg = str(chunk.error) if hasattr(chunk, 'error') else "Stream error"
-                last_error = "The provider reported a stream error."
-                
-                # If retryable and we have interaction_id, signal for reconnection
-                if interaction_id and _is_retryable_error(error_msg):
-                    if verbosity != "none":
-                        print("\n  Transient stream error. Will reconnect.")
-                    return False  # Signal to reconnect
-                
-                # Non-retryable error - raise immediately
-                raise DeepResearchError(
-                    code="STREAM_ERROR",
-                    message="The provider reported a stream error.",
-                    details={"interaction_id": interaction_id}
-                )
-        
-        return False
-    
-    # Initial stream attempt (with retries if stream is None)
-    max_initial_retries = 3
-    for initial_attempt in range(max_initial_retries):
-        terminal_error = None
-        try:
-            if verbosity != "none":
-                if initial_attempt == 0:
-                    print("  Starting research stream...")
-                else:
-                    print(f"  Retrying initial connection (attempt {initial_attempt + 1})...")
-            
-            stream = client.interactions.create(
-                input=query,
-                agent=config.agent,
-                background=True,
-                stream=True,
-                agent_config={
-                    "type": "deep-research",
-                    "thinking_summaries": config.thinking_summaries
-                },
-                tools=config.tools
-            )
-            
-            # Handle None stream - retry if we haven't exhausted attempts
-            if stream is None:
-                last_error = "Stream returned None"
+    """Stream research for ask_deep_research, passing progress to the callback."""
+    run = _StreamRun()
+    reconnects = 0
+    callback_error = None
+    if verbosity != "none":
+        print("  Starting research stream...")
+
+    events = _research_events(
+        start_client or client, client, query, config, run, start_time, timeout, STREAM_POLL_INTERVAL)
+    try:
+        for kind, content in events:
+            if kind == "status":
+                reconnects += 1
                 if verbosity != "none":
-                    print(f"  Stream returned None, will retry...")
-                time.sleep(RECONNECT_DELAY)
+                    print(f"\n  Reconnecting (attempt {reconnects}, elapsed: {time.time() - start_time:.0f}s)...")
                 continue
-            
-            if process_stream(stream):
-                return _finished_stream_result(
-                    client, interaction_id, final_interaction, collected_text, time.time() - start_time)
-            
-            # If process_stream returned False, we have interaction_id - break to reconnection loop
-            break
-                
-        except DeepResearchError as e:
-            # Check if it's a retryable error - if so, fall through to reconnection
-            if interaction_id and _is_retryable_error(e.message):
-                last_error = "The provider reported a retryable stream error."
-                if verbosity != "none":
-                    print("\n  Retryable stream error. Will reconnect.")
-                break  # We have interaction_id, go to reconnection loop
-            else:
-                terminal_error = provider_error(
-                    e, DeepResearchError,
-                    code="STREAM_ERROR" if e.code == "STREAM_ERROR" else "PROVIDER_ERROR",
-                    details={"interaction_id": interaction_id},
-                )
-        except TypeError as e:
-            # Handle "'NoneType' object is not iterable" - stream was None
-            if "NoneType" in str(e) and "not iterable" in str(e):
-                last_error = "Stream returned None"
-                if verbosity != "none":
-                    print(f"  Stream returned None, will retry...")
-                time.sleep(RECONNECT_DELAY)
-                continue
-            # Other TypeError failures leave the retry loop as safe errors.
-            terminal_error = provider_error(e, DeepResearchError)
-        except Exception as e:
-            last_error = "The provider connection was interrupted."
-            if verbosity != "none":
-                print("\n  Stream interrupted by a provider error.")
-            # If we have interaction_id, break to reconnection loop
-            if interaction_id:
-                break
-            # Otherwise retry initial connection
-            time.sleep(RECONNECT_DELAY)
-            continue
-        if terminal_error is not None:
-            raise terminal_error
-    
-    # Reconnection loop - keep trying until timeout
-    reconnect_count = 0
-    
-    while not is_complete and interaction_id:
-        elapsed = time.time() - start_time
-        if elapsed > timeout:
-            raise DeepResearchError(
-                code="TIMEOUT",
-                message=f"Deep Research timed out after {timeout}s",
-                details={"interaction_id": interaction_id, "elapsed": elapsed}
-            )
-        
-        reconnect_count += 1
-        
-        if verbosity != "none":
-            print(f"\n  Reconnecting (attempt {reconnect_count}, elapsed: {elapsed:.0f}s)...")
-        
-        time.sleep(STREAM_POLL_INTERVAL)
-        
-        terminal_error = None
-        try:
-            stream = client.interactions.get(
-                id=interaction_id,
-                stream=True,
-                last_event_id=last_event_id
-            )
-            
-            # Handle None stream - just continue to next reconnection attempt
-            if stream is None:
-                last_error = "Stream returned None"
-                if verbosity != "none":
-                    print(f"  Stream returned None")
-                continue
-            
-            if process_stream(stream):
-                return _finished_stream_result(
-                    client, interaction_id, final_interaction, collected_text, time.time() - start_time)
-                
-        except DeepResearchError as e:
-            # Check if it's a retryable error that slipped through
-            if _is_retryable_error(e.message):
-                last_error = "The provider reported a retryable stream error."
-                if verbosity != "none":
-                    print("  Retryable provider error during reconnection.")
-            else:
-                terminal_error = provider_error(
-                    e, DeepResearchError,
-                    code="STREAM_ERROR" if e.code == "STREAM_ERROR" else "PROVIDER_ERROR",
-                    details={"interaction_id": interaction_id},
-                )
-        except TypeError as e:
-            # Handle "'NoneType' object is not iterable" - stream was None
-            if "NoneType" in str(e) and "not iterable" in str(e):
-                last_error = "Stream returned None"
-                if verbosity != "none":
-                    print(f"  Stream returned None")
-                continue
-            terminal_error = provider_error(e, DeepResearchError)
-        except Exception as e:
-            last_error = "The provider reconnection failed."
-            if verbosity != "none":
-                print("  Reconnection failed because of a provider error.")
-        if terminal_error is not None:
-            raise terminal_error
-    
-    # If we get here without completion, fetch final state
-    if interaction_id:
-        final = call_provider(lambda: client.interactions.get(interaction_id), DeepResearchError)
-        duration = time.time() - start_time
-        return _build_result(final, duration)
-    
-    raise DeepResearchError(
-        code="STREAM_FAILED",
-        message=f"Failed to complete research stream after {reconnect_count} reconnection attempts",
-        details={"reconnect_attempts": reconnect_count, "last_error": last_error, "category": "provider_error"}
-    )
+            if on_progress:
+                try:
+                    on_progress(kind, content)
+                except Exception as exc:
+                    callback_error = exc
+                    break
+            if kind == "start" and verbosity in ("info", "debug"):
+                print(f"  Research started: {content}")
+            elif kind == "text" and verbosity == "debug":
+                print(content, end="", flush=True)
+            elif kind == "thought" and verbosity in ("info", "debug"):
+                print(f"  [Thinking] {content}")
+    finally:
+        events.close()
+
+    if callback_error is not None:
+        # The caller's own error, so it is kept as the cause. The task keeps running at Google.
+        raise DeepResearchError(
+            code="CALLBACK_ERROR",
+            message="The on_progress callback raised an error.",
+            details={"interaction_id": run.interaction_id}
+        ) from callback_error
+    return _finish_stream(client, run, start_time, timeout)
 
 
 # MAIN API FUNCTIONS
@@ -878,7 +1044,8 @@ def ask_deep_research(
         tools: Optional list of tools like file_search for custom data sources.
                Example: [{"type": "file_search", "file_search_store_names": ["fileSearchStores/my-store"]}]
         poll_interval: Seconds between status checks when not streaming. Default: 10.0
-        timeout: Maximum wait time in seconds. Default: 3600.0 (60 minutes)
+        timeout: Maximum wait time in seconds. Default: 3600.0 (60 minutes).
+                 When streaming it also covers the final read of the stored report.
         verbosity: Output level - "none", "response", "info", or "debug". Default: "none"
         on_progress: Callback function for streaming updates. Called with (event_type, content)
                      where event_type is "start" (content=interaction_id), "text", or "thought".
@@ -897,7 +1064,10 @@ def ask_deep_research(
             - duration_seconds: Total research time
     
     Raises:
-        DeepResearchError: On timeout, failure, or API errors
+        DeepResearchError: On timeout, failure, or API errors. Once research has
+            started, ``details["interaction_id"]`` names the task. Read it with
+            get_research_status() instead of asking again: a new call starts
+            and bills a new task.
     
     Example:
         >>> result = ask_deep_research(
@@ -923,12 +1093,14 @@ def ask_deep_research(
 
     try:
         client = _get_client(config)
+        start_client = _get_start_client(config)
         start_time = time.time()
         if stream:
-            result = _stream_research(client, query, dr_config, on_progress, verbosity, start_time, timeout)
+            result = _stream_research(
+                client, query, dr_config, on_progress, verbosity, start_time, timeout, start_client)
         else:
             # Start the research task
-            interaction = call_provider(lambda: client.interactions.create(
+            interaction = call_provider(lambda: start_client.interactions.create(
                 input=query,
                 agent=dr_config.agent,
                 background=True,
@@ -1071,6 +1243,7 @@ def stream_deep_research(
     *,
     agent: str = DEFAULT_AGENT,
     tools: list | None = None,
+    timeout: float = DEFAULT_TIMEOUT,
     config: dict | None = None,
 ) -> Generator[tuple[str, str], None, DeepResearchResult]:
     """
@@ -1083,6 +1256,7 @@ def stream_deep_research(
         query: The research question or prompt
         agent: The Deep Research agent to use
         tools: Optional list of tools like file_search
+        timeout: Maximum wait time in seconds. Default: 3600.0 (60 minutes)
     
     Yields:
         Tuples of (event_type, content) where event_type is:
@@ -1093,6 +1267,11 @@ def stream_deep_research(
     
     Returns:
         DeepResearchResult when the generator completes
+
+    Raises:
+        DeepResearchError: On timeout, a permanent stream error, or API errors.
+            Once research has started, ``details["interaction_id"]`` names the
+            task, so get_research_status() can read it without starting again.
     
     Example:
         >>> gen = stream_deep_research("Research topic")
@@ -1105,88 +1284,18 @@ def stream_deep_research(
     """
     dr_config = DeepResearchConfig(agent=agent, stream=True, tools=tools)
     client = _get_client(config)
+    start_client = _get_start_client(config)
     start_time = time.time()
-    
-    interaction_id = None
-    last_event_id = None
-    final_interaction = None
-    
-    collected_text = ""
+    run = _StreamRun()
 
-    def process_stream(stream):
-        nonlocal interaction_id, last_event_id, final_interaction, collected_text
-        
-        for chunk in safe_iterator(stream, DeepResearchError):
-            if chunk.event_type in _START_EVENTS:
-                interaction_id = chunk.interaction.id
-                yield ("start", interaction_id)
-            
-            if hasattr(chunk, 'event_id') and chunk.event_id:
-                last_event_id = chunk.event_id
-            
-            if chunk.event_type in _DELTA_EVENTS:
-                delta = chunk.delta
-                if hasattr(delta, 'type'):
-                    if delta.type == "text":
-                        text_chunk = delta.text if hasattr(delta, 'text') else ""
-                        collected_text += text_chunk
-                        yield ("text", text_chunk)
-                    elif delta.type == "thought_summary":
-                        thought = ""
-                        if hasattr(delta, 'content') and hasattr(delta.content, 'text'):
-                            thought = delta.content.text
-                        yield ("thought", thought)
-            
-            if chunk.event_type in _COMPLETE_EVENTS:
-                if hasattr(chunk, 'interaction'):
-                    final_interaction = chunk.interaction
-                return True
-        
-        return False
-    
-    # Initial stream
+    yield from _research_events(
+        start_client, client, query, dr_config, run, start_time, timeout, RECONNECT_DELAY)
+
+    error = None
     try:
-        stream = call_provider(lambda: client.interactions.create(
-            input=query,
-            agent=dr_config.agent,
-            background=True,
-            stream=True,
-            agent_config={
-                "type": "deep-research",
-                "thinking_summaries": dr_config.thinking_summaries
-            },
-            tools=dr_config.tools
-        ), DeepResearchError)
-
-        yield from process_stream(stream)
-
-    except Exception:
-        pass  # Will attempt reconnection
-    
-    # Reconnection loop
-    while interaction_id and not final_interaction:
-        yield ("status", "reconnecting")
-        time.sleep(RECONNECT_DELAY)
-        
-        try:
-            stream = call_provider(lambda: client.interactions.get(
-                id=interaction_id,
-                stream=True,
-                last_event_id=last_event_id
-            ), DeepResearchError)
-            yield from process_stream(stream)
-        except Exception:
-            continue
-    
-    # Build and return final result
-    duration = time.time() - start_time
-    if final_interaction or interaction_id:
-        return call_provider(
-            lambda: _finished_stream_result(client, interaction_id, final_interaction, collected_text, duration),
-            DeepResearchError)
-    else:
-        raise DeepResearchError(
-            code="STREAM_FAILED",
-            message="Failed to complete research stream",
-            details={"category": "provider_error"},
-        )
+        return _finish_stream(client, run, start_time, timeout)
+    except DeepResearchError:
+        raise
+    except Exception as exc:
+        error = provider_error(exc, DeepResearchError, details={"interaction_id": run.interaction_id})
+    raise error
