@@ -4,6 +4,13 @@
 
 - [ ] The orchestrator will dispatch one release for the LiteLLM exclusions once the Jev connection fix and the OpenAI Responses `drop_params` fix both land on `main`. Bump the router version, update the changelog, then rebuild Solar Sailer's router wheel and both platform locks. Keep LiteLLM 1.100.1 allowed. Verify OpenAI requests on Skell-E Web's 1.106.6 and the latest LiteLLM before release.
 
+## OpenAI Responses on LiteLLM 1.106 and later, 2026-12-22
+
+- [x] Fixed on `main`, unreleased: every OpenAI Responses call raised `TypeError` on LiteLLM 1.106.0 and later, reported as `PROVIDER_ERROR` "Provider request failed" before any request left. Router 3.59.0 overrode LiteLLM's private `_convert_content_to_responses_format` as `(self, content, role)`; LiteLLM 1.106.0 passes it `drop_params` and later releases add `target_trims_breakpoints`. The override now takes `*args, **kwargs` and passes both on. skell-e-web production (LiteLLM 1.106.6) failed every support draft from 2026-12-18. Tests: `tests/test_responses_litellm_compat.py`.
+- [x] Same change: a malformed content part is refused as `INVALID_INPUT` before LiteLLM reads the messages. LiteLLM 1.114 reads every part first and raised `TypeError` on one, reported as `PROVIDER_ERROR`.
+- [x] `python scripts/test_litellm_versions.py --venv-dir <dir>` runs the suite on the minimum LiteLLM in `pyproject.toml` and on skell-e-web's pin, plus any `--also` version. Run it before merging; every pytest run ends with a line saying which single LiteLLM it covered. 1,996 tests pass on 1.100.1, 1.106.6 and 1.114.2.
+- [ ] No CI runs this suite. A GitHub Actions job running `scripts/test_litellm_versions.py` on every push would make the check automatic.
+
 ## Claude Opus 5.6 and Sonnet 5.6, 2026-12-21
 
 - [x] Released 3.63.0 with `claude-opus-5-6` and `claude-sonnet-5-6` (same prices as 5.5, effort low..max, default medium, thinking cannot be turned off) and the Sonnet 5.5 cache-read price fix ($0.10, 0.05x). Benchmarked at pinned low and high: Sonnet 5.6 high scores 93.97%, rank 2 of 147, at $0.0119 per prompt ([results](../../benchmark/docs/claude-opus-sonnet-5-6-benchmark-results.md)). Outcome (Stan, 2026-12-21): the relay helper, epic-cleanup preset, summarizer and Houston's Opus crons moved to Opus 5.6; skell-e-web's RAG planner moved to Sonnet 5.6 low. skell-e-web's chat tiers, its "opus" nickname and caption translation stay on Opus 5.5, and the fast tier stays on Haiku 5.5, after the chat agent benchmark (skell-e-web `docs/claude-5-6-chat-agent-benchmark.md`) and a caption test (claude-orchestrator `docs/caption-model-test-2026-12-21.md`).

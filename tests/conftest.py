@@ -11,9 +11,20 @@ for _name in tuple(os.environ):
 # A developer's own vault choice must not steer the 1Password tests.
 os.environ.pop("SKELL_E_ROUTER_OP_VAULT", None)
 
+from importlib.metadata import version
+
 import pytest
 
 from skell_e_router import utils
+
+
+def pytest_terminal_summary(terminalreporter):
+    """One LiteLLM version is not the versions that ship. Say so after every run."""
+    if os.environ.get("SKELL_E_ROUTER_LITELLM_VERSIONS_RUN"):
+        return
+    terminalreporter.write_line(
+        f"This run covers LiteLLM {version('litellm')} only. Before merging, run "
+        "python scripts/test_litellm_versions.py: it also tests the version skell-e-web ships.")
 
 
 @pytest.fixture(autouse=True)

@@ -336,9 +336,9 @@ def bypassed_handler(monkeypatch):
     calls = []
     original = LiteLLMResponsesTransformationHandler._convert_content_to_responses_format
 
-    def bypass(self, content, role):
+    def bypass(self, content, role, *args, **kwargs):
         calls.append(role)
-        return original(self, content, role)
+        return original(self, content, role, *args, **kwargs)
 
     monkeypatch.setattr(_ResponsesHandler, "_convert_content_to_responses_format", bypass)
     return calls
@@ -363,7 +363,7 @@ def test_pre_send_error_reaches_caller_unwrapped_and_unretried(bypassed_handler,
 
 
 def test_pre_send_check_catches_wrong_clip_with_same_count(monkeypatch, captured_bodies):
-    def substitute(self, content, role):
+    def substitute(self, content, role, *args, **kwargs):
         return [{"type": "input_audio", "audio_url": "data:audio/wav;base64,QUJD"}]
 
     monkeypatch.setattr(_ResponsesHandler, "_convert_content_to_responses_format", substitute)
