@@ -10,6 +10,8 @@
 - [x] Same change: a malformed content part is refused as `INVALID_INPUT` before LiteLLM reads the messages. LiteLLM 1.114 reads every part first and raised `TypeError` on one, reported as `PROVIDER_ERROR`.
 - [x] `python scripts/test_litellm_versions.py --venv-dir <dir>` runs the suite on the minimum LiteLLM in `pyproject.toml` and on skell-e-web's pin, plus any `--also` version. Run it before merging; every pytest run ends with a line saying which single LiteLLM it covered. 1,996 tests pass on 1.100.1, 1.106.6 and 1.114.2.
 - [ ] No CI runs this suite. A GitHub Actions job running `scripts/test_litellm_versions.py` on every push would make the check automatic.
+- [ ] Medium. In `scripts/test_litellm_versions.py:99-116`, require a readable skell-e-web pin or an explicit production version. With the web checkout missing, the script warned and returned success after testing only the minimum. Add a regression test that expects a nonzero exit in this case.
+- [ ] Low. In `tests/test_responses_litellm_compat.py:71-97`, set `litellm.drop_params` to false with `monkeypatch` and assert the observed flag on versions that pass it. Both cases passed `True` on 1.106.6 and 1.114.2 because LiteLLM uses `or` with the global setting in `skell_e_router/utils.py:54`. Keep 1.100.1 covered without expecting the keyword.
 
 ## Claude Opus 5.6 and Sonnet 5.6, 2026-12-21
 
