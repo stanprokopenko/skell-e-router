@@ -8,7 +8,8 @@ version skell-e-web runs in production.
 Versions tested:
   - the minimum in pyproject.toml (Solar Sailer and the shared Python pin it)
   - the pin in skell-e-web's backend/requirements.txt, read from the checkout
-    next to this repo
+    next to this repo, or the version passed with --web-version. With neither,
+    the script stops: a run without production's version proves nothing about it
   - any passed with --also, for example the release you plan to move to
 
 Usage, from the repo root or a worktree:
@@ -85,21 +86,24 @@ def environment(venv_dir: Path, version: str) -> Path:
     return python
 
 
-def main() -> int:
+def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser.add_argument("--web-version", metavar="VERSION",
+                        help="LiteLLM version skell-e-web runs, when its checkout is not next to this repo")
     parser.add_argument("--venv-dir", type=Path, default=os.environ.get("SKELL_E_ROUTER_TEST_VENVS"),
                         help="folder for one environment per version (or set SKELL_E_ROUTER_TEST_VENVS)")
     parser.add_argument("--also", action="append", default=[], metavar="VERSION",
                         help="one more LiteLLM version to test; repeat for several")
     parser.add_argument("pytest_args", nargs="*", help="arguments for pytest, after --")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     if args.venv_dir is None:
         parser.error("pass --venv-dir. On Stan's PC use D:\\agent-builds\\skell-e-router\\<task>-<date>.")
 
-    web = skell_e_web_version()
+    web = args.web_version or skell_e_web_version()
     if web is None:
-        print("skell-e-web's LiteLLM pin not found next to this repo. Pass it with --also.")
-    versions = list(dict.fromkeys([minimum_version(), *([web] if web else []), *args.also]))
+        parser.error("skell-e-web's LiteLLM pin was not found in backend/requirements.txt of a checkout "
+                     "next to this repo. Pass the version production runs with --web-version.")
+    versions = list(dict.fromkeys([minimum_version(), web, *args.also]))
 
     results = {}
     for version in versions:

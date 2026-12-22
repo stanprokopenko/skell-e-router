@@ -4,11 +4,18 @@
 
 - [ ] The orchestrator will dispatch one release for the LiteLLM exclusions once the Jev connection fix and the OpenAI Responses `drop_params` fix both land on `main`. Bump the router version, update the changelog, then rebuild Solar Sailer's router wheel and both platform locks. Keep LiteLLM 1.100.1 allowed. Verify OpenAI requests on Skell-E Web's 1.106.6 and the latest LiteLLM before release.
 
+## Gemini API version, 2026-12-22
+
+- [x] Fixed, unreleased: the router built Google clients without naming an API version, so it used the SDK's default. google-genai 3.0 moved that default from v1beta to v1. Preview models exist only on v1beta, so `gemini-3-flash-preview` answered 404 on any install with google-genai 3.x (skell-e-web production from 2026-12-15), and file lookups and Deep Research moved to v1 with it. Every client now names `GEMINI_API_VERSION` (`v1beta`) in `gemini_direct.py`. Tests: `tests/test_gemini_api_version.py`. Real calls on google-genai 3.12.0: 404 before, a reply after.
+- [x] Checked against Google's model list on 2026-12-22: all 14 Gemini model ids the router registers answer on v1beta, so none was removed. Only `gemini-3-flash-preview` and `gemini-3.1-pro-preview` are missing from v1. `gemini-3.1-pro-preview` goes through LiteLLM, which names v1beta itself, and was never affected.
+- [ ] Deep Research on google-genai 3.x is checked by request path only, with no real run. Run one before relying on it there.
+- [ ] The suite runs on whichever google-genai is installed: 2.23.0 in the shared Python, the newest in a fresh environment built by `scripts/test_litellm_versions.py`. Solar Sailer's lock and skell-e-web (unpinned, `>=1.66.0`) differ the same way.
+
 ## OpenAI Responses on LiteLLM 1.106 and later, 2026-12-22
 
 - [x] Fixed on `main`, unreleased: every OpenAI Responses call raised `TypeError` on LiteLLM 1.106.0 and later, reported as `PROVIDER_ERROR` "Provider request failed" before any request left. Router 3.59.0 overrode LiteLLM's private `_convert_content_to_responses_format` as `(self, content, role)`; LiteLLM 1.106.0 passes it `drop_params` and later releases add `target_trims_breakpoints`. The override now takes `*args, **kwargs` and passes both on. skell-e-web production (LiteLLM 1.106.6) failed every support draft from 2026-12-18. Tests: `tests/test_responses_litellm_compat.py`.
 - [x] Same change: a malformed content part is refused as `INVALID_INPUT` before LiteLLM reads the messages. LiteLLM 1.114 reads every part first and raised `TypeError` on one, reported as `PROVIDER_ERROR`.
-- [x] `python scripts/test_litellm_versions.py --venv-dir <dir>` runs the suite on the minimum LiteLLM in `pyproject.toml` and on skell-e-web's pin, plus any `--also` version. Run it before merging; every pytest run ends with a line saying which single LiteLLM it covered. 1,996 tests pass on 1.100.1, 1.106.6 and 1.114.2.
+- [x] `python scripts/test_litellm_versions.py --venv-dir <dir>` runs the suite on the minimum LiteLLM in `pyproject.toml` and on skell-e-web's pin, plus any `--also` version. It stops with an error when it cannot read skell-e-web's pin and no `--web-version` is given. Run it before merging; every pytest run ends with a line saying which single LiteLLM it covered. 1,996 tests pass on 1.100.1, 1.106.6 and 1.114.2.
 - [ ] No CI runs this suite. A GitHub Actions job running `scripts/test_litellm_versions.py` on every push would make the check automatic.
 
 ## Claude Opus 5.6 and Sonnet 5.6, 2026-12-21

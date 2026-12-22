@@ -11,6 +11,7 @@ from typing import Callable, Generator, Any
 import requests
 
 from .errors import _redact_keys, call_provider, provider_error, safe_iterator
+from .gemini_direct import GEMINI_API_VERSION
 from .utils import resolve_secret
 
 try:
@@ -164,7 +165,9 @@ def _get_client(config: dict | None = None) -> "genai.Client":
     """Create and return a Google GenAI client."""
     _check_genai_available()
     api_key = _check_api_key(config)
-    return call_provider(lambda: genai.Client(api_key=api_key), DeepResearchError)
+    return call_provider(
+        lambda: genai.Client(api_key=api_key, http_options={"api_version": GEMINI_API_VERSION}),
+        DeepResearchError)
 
 
 def _extract_usage(interaction) -> DeepResearchUsage | None:

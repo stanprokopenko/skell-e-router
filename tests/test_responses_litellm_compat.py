@@ -13,6 +13,7 @@ Run the suite on every LiteLLM that ships: ``python scripts/test_litellm_version
 import inspect
 from types import SimpleNamespace
 
+import litellm
 import pytest
 from litellm.completion_extras.litellm_responses_transformation.transformation import (
     LiteLLMResponsesTransformationHandler as LiteLLMHandler,
@@ -73,6 +74,8 @@ def test_router_handler_passes_on_what_installed_litellm_passes(monkeypatch, dro
     """Whatever the installed LiteLLM passes to its own conversion, it gets back from ours."""
     original = LiteLLMHandler._convert_content_to_responses_format
     seen = []
+    # The router sets this global to True, and LiteLLM takes "request or global".
+    monkeypatch.setattr(litellm, "drop_params", drop_params)
 
     def spy(self, content, role, *args, **kwargs):
         seen.append((role, args, tuple(sorted(kwargs.items()))))
@@ -95,6 +98,9 @@ def test_router_handler_passes_on_what_installed_litellm_passes(monkeypatch, dro
     assert (router_input, router_instructions) == (litellm_input, litellm_instructions)
     # The router converts a list one part at a time, so compare the distinct calls.
     assert set(router_calls) == set(litellm_calls)
+    # LiteLLM 1.100.1 has no such keyword and passes nothing.
+    if "drop_params" in inspect.signature(original).parameters:
+        assert {dict(keywords)["drop_params"] for _, _, keywords in router_calls} == {drop_params}
 
 
 @pytest.mark.parametrize("role", ["user", "tool"])

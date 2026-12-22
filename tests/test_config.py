@@ -355,7 +355,7 @@ class TestDeepResearchGetClient:
     def test_passes_api_key_from_config(self, mock_genai):
         mock_genai.Client.return_value = MagicMock()
         dr_get_client(config={"gemini_api_key": FAKE_GEMINI_KEY})
-        mock_genai.Client.assert_called_once_with(api_key=FAKE_GEMINI_KEY)
+        mock_genai.Client.assert_called_once_with(api_key=FAKE_GEMINI_KEY, http_options={"api_version": "v1beta"})
 
     @patch("skell_e_router.gemini_deep_research.genai")
     @patch("skell_e_router.gemini_deep_research.GENAI_AVAILABLE", True)
@@ -363,7 +363,7 @@ class TestDeepResearchGetClient:
     def test_env_key_is_passed_explicitly_without_config(self, mock_genai):
         mock_genai.Client.return_value = MagicMock()
         dr_get_client(config=None)
-        mock_genai.Client.assert_called_once_with(api_key="x")
+        mock_genai.Client.assert_called_once_with(api_key="x", http_options={"api_version": "v1beta"})
 
 
 # ---------------------------------------------------------------------------
@@ -416,7 +416,7 @@ class TestAskDeepResearchConfig:
                 resolve_citations=False,
             )
 
-        mock_genai.Client.assert_called_once_with(api_key=FAKE_GEMINI_KEY)
+        mock_genai.Client.assert_called_once_with(api_key=FAKE_GEMINI_KEY, http_options={"api_version": "v1beta"})
 
     @patch("skell_e_router.gemini_deep_research.genai")
     @patch("skell_e_router.gemini_deep_research.GENAI_AVAILABLE", True)

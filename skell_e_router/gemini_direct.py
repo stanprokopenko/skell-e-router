@@ -38,6 +38,11 @@ _AUDIO_FORMAT_TO_MIME = {
 }
 
 
+# Google's API version for every client the router builds. Named here because
+# the SDK's default changes: google-genai 3.0 moved it from v1beta to v1, where
+# preview models answer 404. v1beta serves every model the router registers.
+GEMINI_API_VERSION = "v1beta"
+
 # Cache genai.Client instances per API key to avoid ~0.8s construction overhead per call
 _client_cache: dict[str, object] = {}
 # Building a client loads the system certificate store while holding the GIL. Without the
@@ -53,7 +58,8 @@ def _get_gemini_client(api_key: str):
         with _client_cache_lock:
             client = _client_cache.get(api_key)
             if client is None:
-                client = _client_cache[api_key] = genai.Client(api_key=api_key)
+                client = _client_cache[api_key] = genai.Client(
+                    api_key=api_key, http_options=types.HttpOptions(api_version=GEMINI_API_VERSION))
     return client
 
 

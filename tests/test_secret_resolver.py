@@ -912,7 +912,7 @@ class TestCallSites:
         with patch("skell_e_router.gemini_deep_research.genai") as genai, \
                 patch("skell_e_router.gemini_deep_research.GENAI_AVAILABLE", True):
             dr_get_client(None)
-        genai.Client.assert_called_once_with(api_key="vault-GEMINI_API_KEY")
+        genai.Client.assert_called_once_with(api_key="vault-GEMINI_API_KEY", http_options={"api_version": "v1beta"})
 
     def test_deep_research_missing_key(self, vault):
         vault.items = {}
