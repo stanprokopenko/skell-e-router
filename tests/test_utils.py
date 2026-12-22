@@ -2022,7 +2022,8 @@ class TestEncodeToDataUri:
 
     def test_unknown_mime_falls_back_to_octet_stream(self, tmp_path):
         from skell_e_router.utils import _encode_to_data_uri
-        p = tmp_path / "weird.xyz"
+        # Not .xyz: Linux systems register it as chemical/x-xyz.
+        p = tmp_path / "weird.no-such-type"
         p.write_bytes(b"\x00\x01\x02")
         result = _encode_to_data_uri(str(p))
         assert result.startswith("data:application/octet-stream;base64,")
