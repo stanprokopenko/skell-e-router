@@ -194,7 +194,7 @@ class TestDeepResearchConfig:
 
     def test_defaults(self):
         c = DeepResearchConfig()
-        assert c.agent == "deep-research-pro-preview-12-2025"
+        assert c.agent == "deep-research-preview-04-2026"
         assert c.background is True
         assert c.stream is False
         assert c.thinking_summaries == "auto"

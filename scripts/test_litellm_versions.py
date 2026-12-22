@@ -9,7 +9,8 @@ Versions tested:
   - the minimum in pyproject.toml (Solar Sailer and the shared Python pin it)
   - the pin in skell-e-web's backend/requirements.txt, read from the checkout
     next to this repo, or the version passed with --web-version. With neither,
-    the script stops: a run without production's version proves nothing about it
+    the script stops: a run without production's version proves nothing about it.
+    It also stops when --web-version disagrees with a pin it can read
   - any passed with --also, for example the release you plan to move to
 
 Usage, from the repo root or a worktree:
@@ -48,7 +49,7 @@ def show(command, **kwargs) -> int:
 
 def minimum_version() -> str:
     text = (REPO / "pyproject.toml").read_text(encoding="utf-8")
-    return re.search(r'"litellm(?:\[[^\]]*\])?>=([\d.]+)', text).group(1)
+    return re.search(r'"litellm(?:\[[^\]]*\])?>=([^\s,"]+)', text).group(1)
 
 
 def main_checkout() -> Path:
@@ -62,7 +63,8 @@ def skell_e_web_version() -> str | None:
     requirements = main_checkout().parent / "skell-e-web" / "backend" / "requirements.txt"
     if not requirements.is_file():
         return None
-    match = re.search(r"^litellm==([\d.]+)", requirements.read_text(encoding="utf-8"), re.MULTILINE)
+    # The whole version, so a suffix such as rc1 or .post2 is tested and not dropped.
+    match = re.search(r"^litellm==([^\s#;,]+)", requirements.read_text(encoding="utf-8"), re.MULTILINE)
     return match.group(1) if match else None
 
 
@@ -99,7 +101,11 @@ def main(argv=None) -> int:
     if args.venv_dir is None:
         parser.error("pass --venv-dir. On Stan's PC use D:\\agent-builds\\skell-e-router\\<task>-<date>.")
 
-    web = args.web_version or skell_e_web_version()
+    pinned = skell_e_web_version()
+    if args.web_version and pinned and args.web_version != pinned:
+        parser.error(f"--web-version {args.web_version} conflicts with skell-e-web's pin, {pinned}. "
+                     "Drop --web-version, or test another version with --also.")
+    web = args.web_version or pinned
     if web is None:
         parser.error("skell-e-web's LiteLLM pin was not found in backend/requirements.txt of a checkout "
                      "next to this repo. Pass the version production runs with --web-version.")

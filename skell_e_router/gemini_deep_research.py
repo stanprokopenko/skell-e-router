@@ -107,10 +107,23 @@ class DeepResearchResult:
         }
 
 
+# Google's current Deep Research agent. It shut down deep-research-pro-preview-12-2025
+# on 2026-10-23; that id answers 404.
+DEFAULT_AGENT = "deep-research-preview-04-2026"
+
+# Google renamed the stream events and the reply fields. Each tuple holds the
+# current name and the one before it, so a caller on either SDK is read correctly.
+_START_EVENTS = ("interaction.created", "interaction.start")
+_DELTA_EVENTS = ("step.delta", "content.delta")
+_COMPLETE_EVENTS = ("interaction.completed", "interaction.complete")
+# Statuses after which Google does no more work on a research task.
+_ENDED_WITHOUT_REPORT = ("failed", "cancelled", "budget_exceeded")
+
+
 @dataclass
 class DeepResearchConfig:
     """Configuration for Deep Research agent."""
-    agent: str = "deep-research-pro-preview-12-2025"
+    agent: str = DEFAULT_AGENT
     background: bool = True
     stream: bool = False
     thinking_summaries: str = "auto"
@@ -120,7 +133,6 @@ class DeepResearchConfig:
 # CONSTANTS
 # ---------
 
-DEFAULT_AGENT = "deep-research-pro-preview-12-2025"
 DEFAULT_POLL_INTERVAL = 10.0  # seconds
 DEFAULT_TIMEOUT = 3600.0  # 60 minutes (max research time)
 RECONNECT_DELAY = 2.0  # seconds for initial connection retries
@@ -180,11 +192,16 @@ def _extract_usage(interaction) -> DeepResearchUsage | None:
         return None
     
     # Try to extract token counts
-    prompt_tokens = getattr(usage_data, 'prompt_token_count', None)
+    # Current field name first, then the two older ones.
+    prompt_tokens = getattr(usage_data, 'total_input_tokens', None)
+    if not isinstance(prompt_tokens, int):
+        prompt_tokens = getattr(usage_data, 'prompt_token_count', None)
     if prompt_tokens is None:
         prompt_tokens = getattr(usage_data, 'prompt_tokens', None)
     
-    completion_tokens = getattr(usage_data, 'candidates_token_count', None)
+    completion_tokens = getattr(usage_data, 'total_output_tokens', None)
+    if not isinstance(completion_tokens, int):
+        completion_tokens = getattr(usage_data, 'candidates_token_count', None)
     if completion_tokens is None:
         completion_tokens = getattr(usage_data, 'completion_tokens', None)
     
@@ -219,8 +236,30 @@ def _extract_citations(interaction) -> list:
     return citations or []
 
 
+def _step_text(step) -> str:
+    """Text a model_output step carries, or an empty string."""
+    if getattr(step, 'type', None) != "model_output":
+        return ""
+    content = getattr(step, 'content', None)
+    parts = content if isinstance(content, (list, tuple)) else ()
+    return "".join(part.text for part in parts
+                   if getattr(part, 'type', None) == "text" and isinstance(getattr(part, 'text', None), str))
+
+
 def _extract_text(interaction) -> str | None:
-    """Extract the final text output from an interaction."""
+    """Extract the final text output from an interaction.
+
+    Google sends the report as ``steps``; the SDK also joins it into
+    ``output_text``. Before that the report was the last of ``outputs``.
+    """
+    text = getattr(interaction, 'output_text', None)
+    if isinstance(text, str) and text:
+        return text
+    steps = getattr(interaction, 'steps', None)
+    if isinstance(steps, (list, tuple)):
+        text = "".join(_step_text(step) for step in steps)
+        if text:
+            return text
     outputs = getattr(interaction, 'outputs', [])
     if outputs:
         last_output = outputs[-1]
@@ -231,14 +270,46 @@ def _extract_text(interaction) -> str | None:
     return None
 
 
+def _has_error(interaction) -> bool:
+    """True when Google attached an error, as ``error`` or as the newer ``errors`` list."""
+    errors = getattr(interaction, 'errors', None)
+    return bool(getattr(interaction, 'error', None)) or (isinstance(errors, (list, tuple)) and bool(errors))
+
+
+def _outputs_or_steps(interaction) -> list:
+    """The reply's parts: ``outputs`` on the older shape, ``steps`` on the current one."""
+    outputs = list(getattr(interaction, 'outputs', None) or [])
+    steps = getattr(interaction, 'steps', None)
+    return outputs or (list(steps) if isinstance(steps, (list, tuple)) else [])
+
+
+def _finished_stream_result(client, interaction_id, final_interaction, streamed_text: str,
+                            duration_seconds: float) -> "DeepResearchResult":
+    """Result for a stream that reached its closing event.
+
+    The closing event names the interaction but does not always carry the
+    report. Read the stored interaction when it is missing, and keep the text
+    that was streamed if Google returns none there either.
+    """
+    interaction = final_interaction
+    missing = interaction is None or (
+        getattr(interaction, 'status', None) == "completed" and not _extract_text(interaction))
+    if missing and interaction_id:
+        interaction = client.interactions.get(interaction_id)
+    result = _build_result(interaction, duration_seconds)
+    if not result.text and streamed_text and result.status == "completed":
+        result.text = streamed_text
+    return result
+
+
 def _build_result(interaction, duration_seconds: float | None = None) -> DeepResearchResult:
     """Build a DeepResearchResult from an interaction object."""
     return DeepResearchResult(
         id=interaction.id,
         status=interaction.status,
         text=_extract_text(interaction),
-        error="The provider reported a research error." if getattr(interaction, 'error', None) else None,
-        outputs=list(getattr(interaction, 'outputs', [])),
+        error="The provider reported a research error." if _has_error(interaction) else None,
+        outputs=_outputs_or_steps(interaction),
         citations=_extract_citations(interaction),
         usage=_extract_usage(interaction),
         duration_seconds=duration_seconds,
@@ -517,12 +588,18 @@ def _poll_for_completion(
             duration = time.time() - start_time
             return _build_result(interaction, duration)
         
-        elif interaction.status == "failed":
+        elif interaction.status in _ENDED_WITHOUT_REPORT:
             raise DeepResearchError(
                 code="RESEARCH_FAILED",
                 message="The provider reported that the research task failed.",
-                details={"interaction_id": interaction_id, "category": "provider_error"}
+                details={"interaction_id": interaction_id, "category": "provider_error",
+                         "status": interaction.status}
             )
+
+        elif interaction.status == "incomplete":
+            # Google stopped early and keeps what it wrote. Return it with that status.
+            duration = time.time() - start_time
+            return _build_result(interaction, duration)
         
         time.sleep(poll_interval)
 
@@ -560,7 +637,7 @@ def _stream_research(
         
         for chunk in stream:
             # Capture Interaction ID from start event
-            if chunk.event_type == "interaction.start":
+            if chunk.event_type in _START_EVENTS:
                 interaction_id = chunk.interaction.id
                 if on_progress:
                     on_progress("start", interaction_id)
@@ -572,7 +649,7 @@ def _stream_research(
                 last_event_id = chunk.event_id
             
             # Handle content deltas
-            if chunk.event_type == "content.delta":
+            if chunk.event_type in _DELTA_EVENTS:
                 delta = chunk.delta
                 if hasattr(delta, 'type'):
                     if delta.type == "text":
@@ -593,7 +670,7 @@ def _stream_research(
                             print(f"  [Thinking] {thought_text}")
             
             # Handle completion
-            if chunk.event_type == "interaction.complete":
+            if chunk.event_type in _COMPLETE_EVENTS:
                 is_complete = True
                 if hasattr(chunk, 'interaction'):
                     final_interaction = chunk.interaction
@@ -651,12 +728,8 @@ def _stream_research(
                 continue
             
             if process_stream(stream):
-                duration = time.time() - start_time
-                if final_interaction:
-                    return _build_result(final_interaction, duration)
-                # Fallback: fetch final state
-                final = client.interactions.get(interaction_id)
-                return _build_result(final, duration)
+                return _finished_stream_result(
+                    client, interaction_id, final_interaction, collected_text, time.time() - start_time)
             
             # If process_stream returned False, we have interaction_id - break to reconnection loop
             break
@@ -732,11 +805,8 @@ def _stream_research(
                 continue
             
             if process_stream(stream):
-                duration = time.time() - start_time
-                if final_interaction:
-                    return _build_result(final_interaction, duration)
-                final = client.interactions.get(interaction_id)
-                return _build_result(final, duration)
+                return _finished_stream_result(
+                    client, interaction_id, final_interaction, collected_text, time.time() - start_time)
                 
         except DeepResearchError as e:
             # Check if it's a retryable error that slipped through
@@ -803,7 +873,7 @@ def ask_deep_research(
     
     Args:
         query: The research question or prompt. Can include formatting instructions.
-        agent: The Deep Research agent to use. Default: "deep-research-pro-preview-12-2025"
+        agent: The Deep Research agent to use. Default: "deep-research-preview-04-2026"
         stream: Enable streaming for real-time progress updates. Default: False
         tools: Optional list of tools like file_search for custom data sources.
                Example: [{"type": "file_search", "file_search_store_names": ["fileSearchStores/my-store"]}]
@@ -981,7 +1051,7 @@ def get_research_status(interaction_id: str, *, config: dict | None = None) -> D
         >>> client = genai.Client()
         >>> interaction = client.interactions.create(
         ...     input="Research topic",
-        ...     agent="deep-research-pro-preview-12-2025",
+        ...     agent="deep-research-preview-04-2026",
         ...     background=True
         ... )
         >>> # Check status later
@@ -1041,29 +1111,33 @@ def stream_deep_research(
     last_event_id = None
     final_interaction = None
     
+    collected_text = ""
+
     def process_stream(stream):
-        nonlocal interaction_id, last_event_id, final_interaction
+        nonlocal interaction_id, last_event_id, final_interaction, collected_text
         
         for chunk in safe_iterator(stream, DeepResearchError):
-            if chunk.event_type == "interaction.start":
+            if chunk.event_type in _START_EVENTS:
                 interaction_id = chunk.interaction.id
                 yield ("start", interaction_id)
             
             if hasattr(chunk, 'event_id') and chunk.event_id:
                 last_event_id = chunk.event_id
             
-            if chunk.event_type == "content.delta":
+            if chunk.event_type in _DELTA_EVENTS:
                 delta = chunk.delta
                 if hasattr(delta, 'type'):
                     if delta.type == "text":
-                        yield ("text", delta.text if hasattr(delta, 'text') else "")
+                        text_chunk = delta.text if hasattr(delta, 'text') else ""
+                        collected_text += text_chunk
+                        yield ("text", text_chunk)
                     elif delta.type == "thought_summary":
                         thought = ""
                         if hasattr(delta, 'content') and hasattr(delta.content, 'text'):
                             thought = delta.content.text
                         yield ("thought", thought)
             
-            if chunk.event_type == "interaction.complete":
+            if chunk.event_type in _COMPLETE_EVENTS:
                 if hasattr(chunk, 'interaction'):
                     final_interaction = chunk.interaction
                 return True
@@ -1106,11 +1180,10 @@ def stream_deep_research(
     
     # Build and return final result
     duration = time.time() - start_time
-    if final_interaction:
-        return call_provider(lambda: _build_result(final_interaction, duration), DeepResearchError)
-    elif interaction_id:
-        final = call_provider(lambda: client.interactions.get(interaction_id), DeepResearchError)
-        return call_provider(lambda: _build_result(final, duration), DeepResearchError)
+    if final_interaction or interaction_id:
+        return call_provider(
+            lambda: _finished_stream_result(client, interaction_id, final_interaction, collected_text, duration),
+            DeepResearchError)
     else:
         raise DeepResearchError(
             code="STREAM_FAILED",

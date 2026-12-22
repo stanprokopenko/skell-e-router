@@ -66,3 +66,34 @@ def test_one_failing_version_fails_the_run(script, monkeypatch, tmp_path):
                         lambda venv_dir, version: f"litellm-{version}/python")
 
     assert script.main(["--venv-dir", str(tmp_path)]) == 1
+
+
+def test_a_hand_given_version_cannot_replace_a_readable_pin(script, monkeypatch, tmp_path, capsys):
+    """It used to test only the minimum and label the hand-given version as production."""
+    monkeypatch.setattr(script, "skell_e_web_version", lambda: "1.106.6")
+
+    with pytest.raises(SystemExit) as stopped:
+        script.main(["--venv-dir", str(tmp_path), "--web-version", "1.100.1"])
+
+    assert stopped.value.code not in (0, None)
+    assert script.tested == []
+    assert "1.106.6" in capsys.readouterr().err
+
+
+def test_a_hand_given_version_equal_to_the_pin_is_fine(script, monkeypatch, tmp_path):
+    monkeypatch.setattr(script, "skell_e_web_version", lambda: "1.106.6")
+
+    assert script.main(["--venv-dir", str(tmp_path), "--web-version", "1.106.6"]) == 0
+    assert script.tested == ["1.100.1", "1.106.6"]
+
+
+@pytest.mark.parametrize("pin", ["1.106.6", "1.107.0rc1", "1.106.6.post2"])
+def test_the_whole_pinned_version_is_read(script, monkeypatch, tmp_path, pin):
+    backend = tmp_path / "skell-e-web" / "backend"
+    backend.mkdir(parents=True)
+    (backend / "requirements.txt").write_text(
+        "\n".join(["fastapi==0.1", f"litellm=={pin}  # pinned on purpose", "orjson>=3.9", ""]),
+        encoding="utf-8")
+    monkeypatch.setattr(script, "main_checkout", lambda: tmp_path / "skell-e-router")
+
+    assert script.skell_e_web_version() == pin
