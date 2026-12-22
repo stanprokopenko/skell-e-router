@@ -1,44 +1,51 @@
-"""Run the test suite on every LiteLLM version the router ships with.
+"""Run the test suite on every LiteLLM and google-genai version the router supports.
 
 A green suite on one LiteLLM says nothing about another. The router calls and
 overrides LiteLLM internals, and those change between releases: 3.59.0 passed
 on LiteLLM 1.100.1 and failed every OpenAI Responses call on 1.106.6, the
-version skell-e-web runs in production.
+version skell-e-web runs in production. google-genai 3.0 changed its default
+API version the same way.
 
-Versions tested:
-  - the minimum in pyproject.toml (Solar Sailer and the shared Python pin it)
-  - the pin in skell-e-web's backend/requirements.txt, read from the checkout
-    next to this repo, or the version passed with --web-version. With neither,
-    the script stops: a run without production's version proves nothing about it
-  - any passed with --also, for example the release you plan to move to
-
-Each version runs twice, once per model list LiteLLM can be on. LiteLLM reads
-the list at import: "remote" is the current one it downloads, "local" is the
-copy inside the package, used when LITELLM_LOCAL_MODEL_COST_MAP=True (Solar
-Sailer sets it) or the download fails. The local copy does not know models
-released after that LiteLLM, and LiteLLM drops what its list says a model
-cannot take. A run that lands on the other list than the one asked for stops.
+The versions are listed once, in pyproject.toml under
+[tool.skell-e-router.tested-versions]. Every LiteLLM runs with every
+google-genai. The script stops if the list misses the minimum LiteLLM in
+pyproject.toml, or the pin in skell-e-web's backend/requirements.txt when that
+checkout is next to this repo.
 
 Usage, from the repo root or a worktree:
   python scripts/test_litellm_versions.py --venv-dir D:\\agent-builds\\skell-e-router\\<task>-<date>
-  python scripts/test_litellm_versions.py --venv-dir <dir> --also 1.114.2 -- -k responses
+  python scripts/test_litellm_versions.py --venv-dir <dir> --also 1.115.0 -- -k responses
+  python scripts/test_litellm_versions.py --venv-dir <dir> --litellm 1.106.6 --google-genai 3.12.0
 
-One environment per version is built under --venv-dir and reused on later runs.
-Exit code 0 only if the suite passes on every version.
+.github/workflows/tests.yml runs the last form once per combination, taken from --list-json.
+
+One environment per combination is built under --venv-dir and reused on later runs.
+Exit code 0 only if the suite passes on every combination that ran.
 """
 
 import argparse
+import json
 import os
 import re
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
+from typing import NamedTuple
 
 REPO = Path(__file__).resolve().parent.parent
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 TEST_TOOLS = ("pytest", "pytest-asyncio", "orjson")  # orjson: skell-e-web installs it beside LiteLLM
-# LiteLLM's name for each model list -> the LITELLM_LOCAL_MODEL_COST_MAP value that selects it.
-MODEL_LISTS = {"remote": "False", "local": "True"}
+
+
+class Combination(NamedTuple):
+    """One environment the suite runs in."""
+
+    litellm: str
+    google_genai: str
+
+    def __str__(self) -> str:
+        return f"LiteLLM {self.litellm} with google-genai {self.google_genai}"
 
 
 def run(command, **kwargs):
@@ -55,9 +62,17 @@ def show(command, **kwargs) -> int:
     return process.wait()
 
 
+def pyproject() -> dict:
+    return tomllib.loads((REPO / "pyproject.toml").read_text(encoding="utf-8"))
+
+
+def tested_versions() -> dict[str, list[str]]:
+    return pyproject()["tool"]["skell-e-router"]["tested-versions"]
+
+
 def minimum_version() -> str:
-    text = (REPO / "pyproject.toml").read_text(encoding="utf-8")
-    return re.search(r'"litellm(?:\[[^\]]*\])?>=([\d.]+)', text).group(1)
+    dependencies = "\n".join(pyproject()["project"]["dependencies"])
+    return re.search(r"^litellm(?:\[[^\]]*\])?>=([\w.]+)", dependencies, re.MULTILINE).group(1)
 
 
 def main_checkout() -> Path:
@@ -71,65 +86,85 @@ def skell_e_web_version() -> str | None:
     requirements = main_checkout().parent / "skell-e-web" / "backend" / "requirements.txt"
     if not requirements.is_file():
         return None
-    match = re.search(r"^litellm==([\d.]+)", requirements.read_text(encoding="utf-8"), re.MULTILINE)
+    # The whole version, so a suffix such as rc1 or .post2 is compared too.
+    match = re.search(r"^litellm==([^\s#;,]+)", requirements.read_text(encoding="utf-8"), re.MULTILINE)
     return match.group(1) if match else None
 
 
-def environment(venv_dir: Path, version: str) -> Path:
-    """Python of an environment holding this checkout and exactly this LiteLLM."""
-    home = venv_dir / f"litellm-{version}"
+def missing_versions(listed: list[str]) -> list[str]:
+    """Why this LiteLLM list cannot vouch for the versions that ship. Empty when it can."""
+    problems = []
+    if minimum_version() not in listed:
+        problems.append(f"the minimum in pyproject.toml, {minimum_version()}")
+    web = skell_e_web_version()
+    if web and web not in listed:
+        problems.append(f"skell-e-web's production pin, {web}")
+    return problems
+
+
+def environment(venv_dir: Path, combination: Combination) -> Path:
+    """Python of an environment holding this checkout and exactly these versions."""
+    home = venv_dir / f"litellm-{combination.litellm}-genai-{combination.google_genai}"
     python = home / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
     if not python.is_file():
         run([sys.executable, "-m", "venv", home], check=True)
     # Every run: points the environment at this checkout and adds new dependencies.
-    if show([python, "-m", "pip", "install", "--quiet", "--disable-pip-version-check",
-             "-e", REPO, f"litellm[mcp]=={version}", *TEST_TOOLS]):
-        raise SystemExit(f"Could not install LiteLLM {version} into {home}.")
+    if show([python, "-m", "pip", "install", "--quiet", "--disable-pip-version-check", "-e", REPO,
+             f"litellm[mcp]=={combination.litellm}", f"google-genai=={combination.google_genai}", *TEST_TOOLS]):
+        raise SystemExit(f"Could not install {combination} into {home}.")
     # The tests block the network. LiteLLM 1.100.1 downloads this tokenizer on first use.
     installed = run([python, "-W", "ignore", "-c",
                      "import litellm, tiktoken; tiktoken.get_encoding('o200k_base'); "
-                     "from importlib.metadata import version; print(version('litellm'))"],
-                    capture_output=True, text=True, check=True).stdout.split()[-1]
-    if installed != version:
-        raise SystemExit(f"Wanted LiteLLM {version} in {home}, found {installed}.")
+                     "from importlib.metadata import version; print(version('litellm'), version('google-genai'))"],
+                    stdout=subprocess.PIPE, text=True, check=True).stdout.split()[-2:]
+    if installed != list(combination):
+        raise SystemExit(f"Wanted {combination} in {home}, found {' and '.join(installed)}.")
     return python
 
 
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    parser.add_argument("--web-version", metavar="VERSION",
-                        help="LiteLLM version skell-e-web runs, when its checkout is not next to this repo")
     parser.add_argument("--venv-dir", type=Path, default=os.environ.get("SKELL_E_ROUTER_TEST_VENVS"),
-                        help="folder for one environment per version (or set SKELL_E_ROUTER_TEST_VENVS)")
+                        help="folder for one environment per combination (or set SKELL_E_ROUTER_TEST_VENVS)")
     parser.add_argument("--also", action="append", default=[], metavar="VERSION",
-                        help="one more LiteLLM version to test; repeat for several")
+                        help="one more LiteLLM version on top of the list; repeat for several")
+    parser.add_argument("--litellm", action="append", metavar="VERSION",
+                        help="run only this LiteLLM version; repeat for several")
+    parser.add_argument("--google-genai", action="append", metavar="VERSION",
+                        help="run only this google-genai version; repeat for several")
+    parser.add_argument("--list-json", action="store_true",
+                        help="print the combinations as a GitHub Actions matrix and stop")
     parser.add_argument("pytest_args", nargs="*", help="arguments for pytest, after --")
     args = parser.parse_args(argv)
+
+    listed = tested_versions()
+    missing = missing_versions(listed["litellm"])
+    if missing:
+        parser.error(f"[tool.skell-e-router.tested-versions] in pyproject.toml misses {' and '.join(missing)}. "
+                     "Add it there.")
+    litellm_versions = list(dict.fromkeys([*(args.litellm or listed["litellm"]), *args.also]))
+    genai_versions = list(dict.fromkeys(args.google_genai or listed["google-genai"]))
+    combinations = [Combination(litellm, genai) for litellm in litellm_versions for genai in genai_versions]
+
+    if args.list_json:
+        print(json.dumps({"include": [combination._asdict() for combination in combinations]}))
+        return 0
     if args.venv_dir is None:
         parser.error("pass --venv-dir. On Stan's PC use D:\\agent-builds\\skell-e-router\\<task>-<date>.")
 
-    web = args.web_version or skell_e_web_version()
-    if web is None:
-        parser.error("skell-e-web's LiteLLM pin was not found in backend/requirements.txt of a checkout "
-                     "next to this repo. Pass the version production runs with --web-version.")
-    versions = list(dict.fromkeys([minimum_version(), web, *args.also]))
-
     results = {}
-    for version in versions:
-        python = environment(Path(args.venv_dir), version)
-        for model_list, local_only in MODEL_LISTS.items():
-            print(f"\n=== LiteLLM {version}, {model_list} model list ===", flush=True)
-            results[version, model_list] = show(
-                [python, "-m", "pytest", "-q", "-p", "no:cacheprovider", "tests", *args.pytest_args],
-                cwd=REPO, env={**os.environ, "SKELL_E_ROUTER_LITELLM_VERSIONS_RUN": "1",
-                               "LITELLM_LOCAL_MODEL_COST_MAP": local_only,
-                               "SKELL_E_ROUTER_EXPECT_MODEL_LIST": model_list})
+    for combination in combinations:
+        print(f"\n=== {combination} ===", flush=True)
+        python = environment(args.venv_dir, combination)
+        results[combination] = show(
+            [python, "-m", "pytest", "-q", "-p", "no:cacheprovider", "tests", *args.pytest_args],
+            cwd=REPO, env={**os.environ, "SKELL_E_ROUTER_LITELLM_VERSIONS_RUN": "1"})
 
     print("\n=== Result ===")
-    for (version, model_list), code in results.items():
-        note = " (skell-e-web production)" if version == web else ""
-        print(f"LiteLLM {version}{note}, {model_list} model list: "
-              f"{'passed' if code == 0 else f'FAILED, pytest exit code {code}'}")
+    for combination, code in results.items():
+        print(f"{combination}: {'passed' if code == 0 else f'FAILED, pytest exit code {code}'}")
+    if args.litellm or args.google_genai:
+        print("This run was limited by --litellm or --google-genai. It does not cover the whole list.")
     return 0 if all(code == 0 for code in results.values()) else 1
 
 
