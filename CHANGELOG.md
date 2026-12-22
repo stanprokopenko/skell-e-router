@@ -1,5 +1,21 @@
 # Changelog
 
+## 3.63.1 - 2026-12-22
+
+**Fixed:** `classify()` opened a new connection for every call, and every new connection reread the CA certificate list from disk. On Stan's PC that read takes about 0.2 seconds and runs one at a time across threads. A caller with 64 threads sent about 7 requests a second, each waiting about 8 seconds with its socket already open, and TypeSafe closed the ones that had not started TLS within 15 seconds. 44 of 720 calls failed at 64 threads and 1,217 of 1,440 at 128. `classify()` now keeps its connections open, shares them between threads, and reads the CA list once per process. The same 720 calls at 64 threads finish in 4.3 seconds with no failures, and 1,440 calls at 128 threads in 5.1 seconds.
+
+**Fixed:** a secure connection the provider dropped (a `requests` `SSLError`, for example an EOF during the handshake) was reported as `category: "provider_error"` with `retryable: False`, so one drop ended a caller's whole batch. It is now `category: "connection"`, `retryable: True`, with the message "Provider connection failed.", and `classify()` retries it up to `max_attempts`. A certificate failure stays not retryable.
+
+What changes for callers of `classify()`:
+
+- Up to 64 idle connections to `api.typesafe.ai` stay open for the life of the process. There is nothing to close: they end with the process, and a forked child builds its own. More than 64 threads still work; the extra connections close after their request.
+- TypeSafe kept an idle connection usable for at least 330 seconds in a live test. A connection the server closed while idle is replaced on the next call with no error. A reused connection that drops in the middle of a request raises `RouterError("PROVIDER_ERROR")` with `category: "connection"` and `retryable: True`. `classify()` retries it itself unless the caller passed `max_attempts=1`, which still sends at most one request.
+- Code that matched a TLS drop on `details["category"] == "provider_error"` or `details["retryable"] is False` now sees `"connection"` and `True`.
+- The key still travels with each request. The shared connections hold no credential and refuse cookies.
+- Trust is unchanged: the same CA list `requests` uses by default, still verified, with the hostname checked. `REQUESTS_CA_BUNDLE` and `CURL_CA_BUNDLE` are still honoured, and connections made under them load that bundle per connection as before.
+
+Verified without the provider: 18 new tests in `tests/test_classification_connections.py` run `classify()` against a local server on 127.0.0.1, including a TLS server with a test certificate authority. They cover reuse across calls and threads, a connection the server closed while idle, a reused connection dropped mid-request, one CA load for twelve new TLS connections, an untrusted certificate still being refused, cookies, per-call keys and a forked child. Verified with real calls on 2026-12-22 (`jev-1.14.0`, one 280 px image per call): 720 of 720 at 64 threads, 1,440 of 1,440 at 128 threads, one CA load in each run, median answer time 0.07 seconds at 16 and 32 threads.
+
 ## 3.63.0 - 2026-12-21
 
 Add `claude-opus-5-6` and `claude-sonnet-5-6` (released 2026-12-21). Direct Anthropic SDK, 1M context, 128k max output, effort `low` through `max` with `medium` as Anthropic's default on both. Adaptive thinking is always on and cannot be turned off; Sonnet 5.6 rejects the `between_tools` setting Sonnet 5.5 accepts. No sampling parameters, thinking budgets or prefill; forced tool choices are coerced to `auto`. Opus 5.6 is $4/$20 per 1M tokens with $0.20 cache reads, Sonnet 5.6 $2/$10 with $0.10 cache reads, both unchanged from 5.5.

@@ -923,7 +923,7 @@ class TestCallSites:
 
     def test_classify_reads_the_vault_without_config(self, vault, monkeypatch):
         post = MagicMock(return_value=http_response())
-        monkeypatch.setattr(classification.requests, "post", post)
+        monkeypatch.setattr(classification, "_http", lambda: MagicMock(post=post))
         classification.classify("jev", {"message": "Refund me"}, QUESTIONS)
         assert post.call_args.kwargs["headers"] == {"Authorization": "Bearer vault-TYPESAFE_API_KEY"}
 

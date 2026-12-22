@@ -3,10 +3,16 @@
 import base64
 import binascii
 import math
+import os
+import threading
 import time
+from http.cookiejar import DefaultCookiePolicy
 
 import requests
+from requests.adapters import HTTPAdapter
+from requests.utils import DEFAULT_CA_BUNDLE_PATH, extract_zipped_paths
 from tenacity import Retrying, retry_if_exception, stop_after_attempt
+from urllib3.util.ssl_ import create_urllib3_context
 
 from .errors import call_provider
 from .model_config import resolve_classification_alias
@@ -15,6 +21,113 @@ from .utils import RouterError, _is_retryable_exception, _retry_after_wait, _par
 
 
 _ENDPOINT = "https://api.typesafe.ai/v1/systemone"
+
+# Connections to the endpoint are kept open and shared by every thread, and
+# the CA certificate list is read once per process. A new connection per call
+# reread that list from disk each time (about 0.2 s, one at a time across
+# threads), so a fan-out of 64 callers queued for seconds with sockets already
+# open and the provider closed the ones that had not started TLS in 15 s.
+#: Idle connections kept for reuse. More callers than this still get a
+#: connection; the extra ones are closed after their request.
+_MAX_IDLE_CONNECTIONS = 64
+
+_transport_lock = threading.Lock()
+_session = None
+_session_pid = None
+_tls_context = None
+_tls_context_source = None
+
+
+def _ca_bundle_path():
+    """The CA file requests itself trusts when ``verify`` is True."""
+    return extract_zipped_paths(DEFAULT_CA_BUNDLE_PATH)
+
+
+def _shared_tls_context():
+    """One verifying TLS context holding the default CA list, or None.
+
+    None (no usable CA file) leaves certificate handling to requests, which
+    reports the missing bundle itself.
+    """
+    global _tls_context, _tls_context_source
+    path = _ca_bundle_path()
+    context = _tls_context
+    if context is not None and _tls_context_source == path:
+        return context
+    with _transport_lock:
+        if _tls_context is None or _tls_context_source != path:
+            if not path or not os.path.isfile(path):
+                return None
+            context = create_urllib3_context()
+            context.load_verify_locations(cafile=path)
+            _tls_context, _tls_context_source = context, path
+        return _tls_context
+
+
+class _SharedContextAdapter(HTTPAdapter):
+    """HTTPAdapter whose default-trust HTTPS pools share one TLS context.
+
+    requests points every pool at the CA file, and urllib3 then loads that
+    file for each new connection. For the default trust (``verify`` True, no
+    client certificate) the pool gets the preloaded context instead, which
+    verifies the same certificates. Any other ``verify`` value keeps
+    requests' own handling.
+    """
+
+    def cert_verify(self, conn, url, verify, cert):
+        if verify is True and not cert and url.lower().startswith("https"):
+            context = _shared_tls_context()
+            if context is not None:
+                conn.cert_reqs = "CERT_REQUIRED"
+                conn.ca_certs = None
+                conn.ca_cert_dir = None
+                conn.conn_kw["ssl_context"] = context
+                return
+        super().cert_verify(conn, url, verify, cert)
+
+
+def _http():
+    """The process-wide session every classification request goes through.
+
+    Built once behind a lock and again in a forked child, which must not
+    share its parent's sockets. Credentials travel per request, never on the
+    session, and cookies are refused so no state carries between calls.
+    """
+    global _session, _session_pid
+    pid = os.getpid()
+    session = _session
+    if session is not None and _session_pid == pid:
+        return session
+    with _transport_lock:
+        if _session is None or _session_pid != pid:
+            session = requests.Session()
+            session.cookies.set_policy(DefaultCookiePolicy(allowed_domains=[]))
+            adapter = _SharedContextAdapter(pool_connections=4, pool_maxsize=_MAX_IDLE_CONNECTIONS)
+            session.mount("https://", adapter)
+            session.mount("http://", adapter)
+            _session, _session_pid = session, pid
+        return _session
+
+
+def _close_connections():
+    """Drop the shared session and its idle connections; the next call rebuilds it."""
+    global _session, _session_pid
+    with _transport_lock:
+        session, _session, _session_pid = _session, None, None
+    if session is not None:
+        session.close()
+
+
+def _certificate_problem(exc):
+    """True when a TLS failure is about the certificate, not a dropped connection.
+
+    Read for sorting only; the text is never copied into an error.
+    """
+    try:
+        text = str(exc).lower()
+    except Exception:
+        return True
+    return "certificate" in text or "hostname" in text
 
 
 def _json_value(value):
@@ -117,9 +230,21 @@ def _request(payload, api_key, timeout):
     headers = {"Authorization": f"Bearer {api_key}"}
     if "assets" in payload:
         headers["TypeSafe-Danger-Zone-Images"] = "true"
-    with requests.post(_ENDPOINT, json=payload,
-                       headers=headers,
-                       timeout=timeout, allow_redirects=False) as response:
+    dropped = False
+    try:
+        response = _http().post(_ENDPOINT, json=payload, headers=headers,
+                                timeout=timeout, allow_redirects=False)
+    except requests.exceptions.SSLError as exc:
+        if _certificate_problem(exc):
+            raise
+        dropped = True
+    if dropped:
+        # The peer closed or corrupted the secure connection (for example an
+        # EOF during the handshake). That is a connection failure like any
+        # other: retryable, category "connection". A fresh blank error, raised
+        # outside the except block, carries none of the provider's text.
+        raise requests.ConnectionError()
+    with response:
         if response.status_code != 200:
             exc = requests.HTTPError()
             exc.status_code = response.status_code

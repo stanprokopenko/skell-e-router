@@ -2,6 +2,7 @@
 
 from copy import deepcopy
 from functools import partial
+from types import SimpleNamespace
 from tenacity import Retrying
 import base64
 import traceback
@@ -45,7 +46,7 @@ def http_response(data=None, status=200, headers=None):
 def transport(monkeypatch):
     monkeypatch.setenv("TYPESAFE_API_KEY", "env-key")
     post = MagicMock(return_value=http_response())
-    monkeypatch.setattr(implementation.requests, "post", post)
+    monkeypatch.setattr(implementation, "_http", lambda: SimpleNamespace(post=post))
     monkeypatch.setattr(implementation, "Retrying", partial(Retrying, sleep=lambda _: None))
     return post
 
