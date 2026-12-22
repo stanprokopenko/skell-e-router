@@ -18,13 +18,32 @@ import pytest
 from skell_e_router import utils
 
 
+def _litellm_model_list() -> str:
+    """LiteLLM's name for the model list it loaded at import.
+
+    "remote" is the current list it downloads. "local" is the copy inside the
+    package, used when LITELLM_LOCAL_MODEL_COST_MAP=True or the download fails.
+    """
+    from litellm.litellm_core_utils.get_model_cost_map import get_model_cost_map_source_info
+    return get_model_cost_map_source_info()["source"]
+
+
+def pytest_sessionstart(session):
+    """A run on the wrong model list would report the other list as tested."""
+    expected = os.environ.get("SKELL_E_ROUTER_EXPECT_MODEL_LIST")
+    if expected and _litellm_model_list() != expected:
+        pytest.exit(f"This run was to test LiteLLM on its {expected} model list, and LiteLLM "
+                    f"loaded its {_litellm_model_list()} one. Nothing was tested.", returncode=2)
+
+
 def pytest_terminal_summary(terminalreporter):
-    """One LiteLLM version is not the versions that ship. Say so after every run."""
+    """One LiteLLM version on one model list is not what ships. Say so after every run."""
     if os.environ.get("SKELL_E_ROUTER_LITELLM_VERSIONS_RUN"):
         return
     terminalreporter.write_line(
-        f"This run covers LiteLLM {version('litellm')} only. Before merging, run "
-        "python scripts/test_litellm_versions.py: it also tests the version skell-e-web ships.")
+        f"This run covers LiteLLM {version('litellm')} on its {_litellm_model_list()} model list only. "
+        "Before merging, run python scripts/test_litellm_versions.py: it also tests the version "
+        "skell-e-web ships, each on both model lists.")
 
 
 @pytest.fixture(autouse=True)

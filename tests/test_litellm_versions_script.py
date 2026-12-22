@@ -66,3 +66,26 @@ def test_one_failing_version_fails_the_run(script, monkeypatch, tmp_path):
                         lambda venv_dir, version: f"litellm-{version}/python")
 
     assert script.main(["--venv-dir", str(tmp_path)]) == 1
+
+
+def test_each_version_runs_on_both_model_lists(script, monkeypatch, tmp_path):
+    """LiteLLM drops what its list says a model cannot take, and the two lists disagree."""
+    monkeypatch.setattr(script, "skell_e_web_version", lambda: "1.106.6")
+    monkeypatch.setattr(script, "environment", lambda venv_dir, version: version)
+    runs = []
+    monkeypatch.setattr(script, "show", lambda command, env, **kwargs: runs.append(
+        (command[0], env["SKELL_E_ROUTER_EXPECT_MODEL_LIST"], env["LITELLM_LOCAL_MODEL_COST_MAP"])) or 0)
+
+    assert script.main(["--venv-dir", str(tmp_path)]) == 0
+    assert runs == [("1.100.1", "remote", "False"), ("1.100.1", "local", "True"),
+                    ("1.106.6", "remote", "False"), ("1.106.6", "local", "True")]
+
+
+def test_one_failing_model_list_fails_the_run(script, monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(script, "skell_e_web_version", lambda: "1.106.6")
+    monkeypatch.setattr(script, "environment", lambda venv_dir, version: version)
+    monkeypatch.setattr(script, "show", lambda command, env, **kwargs: int(
+        command[0] == "1.106.6" and env["SKELL_E_ROUTER_EXPECT_MODEL_LIST"] == "local"))
+
+    assert script.main(["--venv-dir", str(tmp_path)]) == 1
+    assert "LiteLLM 1.106.6 (skell-e-web production), local model list: FAILED" in capsys.readouterr().out

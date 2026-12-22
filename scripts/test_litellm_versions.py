@@ -12,6 +12,13 @@ Versions tested:
     the script stops: a run without production's version proves nothing about it
   - any passed with --also, for example the release you plan to move to
 
+Each version runs twice, once per model list LiteLLM can be on. LiteLLM reads
+the list at import: "remote" is the current one it downloads, "local" is the
+copy inside the package, used when LITELLM_LOCAL_MODEL_COST_MAP=True (Solar
+Sailer sets it) or the download fails. The local copy does not know models
+released after that LiteLLM, and LiteLLM drops what its list says a model
+cannot take. A run that lands on the other list than the one asked for stops.
+
 Usage, from the repo root or a worktree:
   python scripts/test_litellm_versions.py --venv-dir D:\\agent-builds\\skell-e-router\\<task>-<date>
   python scripts/test_litellm_versions.py --venv-dir <dir> --also 1.114.2 -- -k responses
@@ -30,6 +37,8 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parent.parent
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 TEST_TOOLS = ("pytest", "pytest-asyncio", "orjson")  # orjson: skell-e-web installs it beside LiteLLM
+# LiteLLM's name for each model list -> the LITELLM_LOCAL_MODEL_COST_MAP value that selects it.
+MODEL_LISTS = {"remote": "False", "local": "True"}
 
 
 def run(command, **kwargs):
@@ -107,16 +116,20 @@ def main(argv=None) -> int:
 
     results = {}
     for version in versions:
-        print(f"\n=== LiteLLM {version} ===", flush=True)
         python = environment(Path(args.venv_dir), version)
-        results[version] = show(
-            [python, "-m", "pytest", "-q", "-p", "no:cacheprovider", "tests", *args.pytest_args],
-            cwd=REPO, env={**os.environ, "SKELL_E_ROUTER_LITELLM_VERSIONS_RUN": "1"})
+        for model_list, local_only in MODEL_LISTS.items():
+            print(f"\n=== LiteLLM {version}, {model_list} model list ===", flush=True)
+            results[version, model_list] = show(
+                [python, "-m", "pytest", "-q", "-p", "no:cacheprovider", "tests", *args.pytest_args],
+                cwd=REPO, env={**os.environ, "SKELL_E_ROUTER_LITELLM_VERSIONS_RUN": "1",
+                               "LITELLM_LOCAL_MODEL_COST_MAP": local_only,
+                               "SKELL_E_ROUTER_EXPECT_MODEL_LIST": model_list})
 
     print("\n=== Result ===")
-    for version, code in results.items():
+    for (version, model_list), code in results.items():
         note = " (skell-e-web production)" if version == web else ""
-        print(f"LiteLLM {version}{note}: {'passed' if code == 0 else f'FAILED, pytest exit code {code}'}")
+        print(f"LiteLLM {version}{note}, {model_list} model list: "
+              f"{'passed' if code == 0 else f'FAILED, pytest exit code {code}'}")
     return 0 if all(code == 0 for code in results.values()) else 1
 
 
