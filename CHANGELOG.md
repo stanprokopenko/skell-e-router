@@ -1,5 +1,11 @@
 # Changelog
 
+## 3.63.0 - 2026-12-21
+
+Add `claude-opus-5-6` and `claude-sonnet-5-6` (released 2026-12-21). Direct Anthropic SDK, 1M context, 128k max output, effort `low` through `max` with `medium` as Anthropic's default on both. Adaptive thinking is always on and cannot be turned off; Sonnet 5.6 rejects the `between_tools` setting Sonnet 5.5 accepts. No sampling parameters, thinking budgets or prefill; forced tool choices are coerced to `auto`. Opus 5.6 is $4/$20 per 1M tokens with $0.20 cache reads, Sonnet 5.6 $2/$10 with $0.10 cache reads, both unchanged from 5.5.
+
+**Fixed:** reported cache-read cost for `claude-sonnet-5-5` was twice the real charge. Anthropic bills its cache reads at $0.10 per 1M tokens (0.05x of input), not the standard 0.1x.
+
 ## 3.62.0 - 2026-12-19
 
 **Removed:** `gemini-4-argon`. Google retired it on 2026-12-15 and answers it with `gemini-4-carbon` at Carbon's price, and new Google projects cannot call it. The alias now raises the unknown-model error. Use `gemini-4-carbon`.

@@ -477,6 +477,21 @@ MODEL_CONFIG = {
 
     # ANTHROPIC
 
+    # Opus 5.6: released 2026-12-21. Same API surface as Opus 5.5: adaptive thinking
+    # always on (thinking "disabled" and "between_tools" return 400), effort low..max,
+    # default medium. No sampling params, budget_tokens or assistant prefill. Forced
+    # tool choices fall back to auto. 1M context, 128k max output (batch included).
+    # $4/$20 per 1M; cache reads $0.20 per 1M (0.05x).
+    "claude-opus-5-6": AIModel(
+        name="anthropic/claude-opus-5-6",
+        provider="anthropic",
+        supports_thinking=True,
+        supported_params={"stop", "max_tokens", "thinking", "reasoning_effort", "stream", "tools", "tool_choice", "betas"},
+        accepted_reasoning_efforts={"low", "medium", "high", "xhigh", "max"},
+        accepted_tool_choices={"auto", "none"},
+        use_direct_sdk=True,
+        max_output_tokens=128000,
+    ),
     # Opus 5.5: adaptive thinking always on; default effort medium. No sampling
     # params or thinking budgets. Forced tool choices fall back to auto.
     # 1M context, 128k max output. $4/$20 per 1M; cache reads $0.20 per 1M.
@@ -572,12 +587,27 @@ MODEL_CONFIG = {
         use_direct_sdk=True,
         max_output_tokens=128000,
     ),
+    # Sonnet 5.6: released 2026-12-21. Adaptive thinking only: unlike Sonnet 5.5,
+    # "between_tools" returns 400, so thinking cannot be turned off. Effort low..max,
+    # default medium (Sonnet 5.5 defaulted to high). No sampling params, budget_tokens
+    # or assistant prefill. Forced tool use returns 400 and is coerced to "auto".
+    # 1M context, 128k max output. $2/$10 per 1M; cache reads $0.10 per 1M (0.05x).
+    "claude-sonnet-5-6": AIModel(
+        name="anthropic/claude-sonnet-5-6",
+        provider="anthropic",
+        supports_thinking=True,
+        supported_params={"stop", "max_tokens", "thinking", "reasoning_effort", "stream", "tools", "tool_choice", "betas"},
+        accepted_reasoning_efforts={"low", "medium", "high", "xhigh", "max"},
+        accepted_tool_choices={"auto", "none"},
+        use_direct_sdk=True,
+        max_output_tokens=128000,
+    ),
     # Sonnet 5.5: released 2026-09-28. Adaptive thinking on by default, effort
     # low..max (default high). No temperature/top_p/top_k, no budget_tokens, and
     # thinking "disabled" now returns 400 (Anthropic replaced it with "between_tools").
     # Forced tool use returns 400 — tool_choice "any" or a named tool is coerced to
     # "auto" via accepted_tool_choices. 1M context, 128k max output. $2/$10 per 1M,
-    # same as Sonnet 5; standard 0.1x cache reads.
+    # same as Sonnet 5; cache reads $0.10 per 1M (0.05x).
     "claude-sonnet-5-5": AIModel(
         name="anthropic/claude-sonnet-5-5",
         provider="anthropic",

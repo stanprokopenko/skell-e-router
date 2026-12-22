@@ -104,7 +104,7 @@ class TestModelConfig:
         "gemini-3.5-flash", "gemini-2.5-pro", "gemini-2.5-flash",
         "gemini-3.1-flash-lite", "gemini-3.1-flash-lite-preview",
         "nano-banana-3", "gemini-3-pro-image",
-        "claude-fable-5-2", "claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5", "claude-fable-5-1", "claude-opus-5", "claude-fable-5", "claude-opus-4-8", "claude-sonnet-5",
+        "claude-opus-5-6", "claude-sonnet-5-6", "claude-fable-5-2", "claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5", "claude-fable-5-1", "claude-opus-5", "claude-fable-5", "claude-opus-4-8", "claude-sonnet-5",
         "claude-opus-4-7", "claude-opus-4-6", "claude-sonnet-4-6", "claude-opus-4-5", "claude-haiku-4-5",
         "muse-ember-1.1", "muse-spark-1.2", "muse-spark-1.2-contributor", "muse-spark-1.1",
         "kimi-k3.1-pro", "kimi-k3.1-pro-highspeed", "kimi-k3",
@@ -193,7 +193,7 @@ class TestModelConfig:
         assert "budget_tokens" in model.supported_params
         assert model.accepted_reasoning_efforts == {"low", "medium", "high", "max"}
 
-    @pytest.mark.parametrize("alias", ["claude-fable-5-2", "claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5", "claude-fable-5-1", "claude-opus-5", "claude-fable-5", "claude-opus-4-8", "claude-sonnet-5"])
+    @pytest.mark.parametrize("alias", ["claude-opus-5-6", "claude-sonnet-5-6", "claude-fable-5-2", "claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5", "claude-fable-5-1", "claude-opus-5", "claude-fable-5", "claude-opus-4-8", "claude-sonnet-5"])
     def test_fable_5_and_opus_4_8_config(self, alias):
         """Opus 5, Fable 5, Opus 4.8, Sonnet 5: adaptive thinking only, no sampling params, effort up to max."""
         model = MODEL_CONFIG[alias]
@@ -206,7 +206,7 @@ class TestModelConfig:
         assert "budget_tokens" not in model.supported_params
         assert model.accepted_reasoning_efforts == {"low", "medium", "high", "xhigh", "max"}
 
-    @pytest.mark.parametrize("alias", ["claude-fable-5-2", "claude-sonnet-5-5", "claude-opus-5-5", "claude-fable-5-1"])
+    @pytest.mark.parametrize("alias", ["claude-opus-5-6", "claude-sonnet-5-6", "claude-fable-5-2", "claude-sonnet-5-5", "claude-opus-5-5", "claude-fable-5-1"])
     def test_forced_tool_use_restricted(self, alias):
         """Fable 5.1 rejects forced tool use (tool_choice "any"/named -> 400);
         only "auto" and "none" pass through, everything else coerces to "auto"."""
@@ -214,6 +214,15 @@ class TestModelConfig:
         assert model.accepted_tool_choices == {"auto", "none"}
         # Fable 5 has no such restriction — must stay unrestricted
         assert MODEL_CONFIG["claude-fable-5"].accepted_tool_choices is None
+
+    def test_claude_5_6_pricing(self):
+        """Opus 5.6 and Sonnet 5.6 keep their 5.5 prices; cache reads are 0.05x of input."""
+        from skell_e_router.anthropic_direct import _PRICING
+        assert MODEL_CONFIG["claude-opus-5-6"].max_output_tokens == 128000
+        assert MODEL_CONFIG["claude-sonnet-5-6"].max_output_tokens == 128000
+        assert _PRICING["claude-opus-5-6"] == {"input": 4.00, "output": 20.00, "cache_read": 0.20}
+        assert _PRICING["claude-sonnet-5-6"] == {"input": 2.00, "output": 10.00, "cache_read": 0.10}
+        assert _PRICING["claude-sonnet-5-5"] == {"input": 2.00, "output": 10.00, "cache_read": 0.10}
 
     def test_fable_5_2_pricing(self):
         """Fable 5.2: $8/$40 per 1M, cache reads $0.20 (0.025x, like Fable 5.1), 128k output."""
