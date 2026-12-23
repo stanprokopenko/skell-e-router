@@ -48,7 +48,6 @@ def script(monkeypatch):
 
 
 def test_the_real_list_covers_the_minimum_litellm():
-    pytest.importorskip("tomllib", reason="the matrix script needs Python 3.11")
     script = load_script()
 
     versions = script.tested_versions()

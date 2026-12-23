@@ -1,10 +1,24 @@
 # Changelog
 
-## Unreleased
+## 3.64.0 - 2026-12-22
+
+This is the first release from `main` since 3.63.0. It includes everything listed under 3.63.1, which only went out inside Solar Sailer's `3.63.1+solar1` to `+solar3` wheels. Those wheels have none of the changes in this section.
+
+**Changed:** the router now requires Python 3.11 (`requires-python = ">=3.11"`, was 3.10). LiteLLM 1.100.1, the oldest version the router accepts, does not import on 3.10, so the old minimum promised an install that could not load. Every project that uses the router already runs 3.11 or later. On 3.10, pip now refuses to install it.
+
+**Changed:** the router requires LiteLLM 1.100.1 or later and refuses 1.107.0. PyPI releases 1.82.7, 1.82.8 and 1.107.0 were compromised ([MAL-2026-2144](https://osv.dev/vulnerability/MAL-2026-2144)). The old minimum, 1.43.0, allowed all three.
 
 **Removed:** `gpt-4.1` and `gpt-4o`, ahead of OpenAI shutting both down on 2027-01-14. The names, and `openai/gpt-4.1` and `openai/gpt-4o`, now raise the unknown-model error. OpenAI names `gpt-6-luna` as the replacement. It thinks at medium effort by default and its `max_tokens` cap includes thinking, so pass `reasoning_effort="none"` for one-shot calls that need no thinking.
 
 **Fixed:** audio sent to `gpt-6.3-astra` was refused with `INVALID_INPUT` "Audio input would not reach OpenAI as audio" on LiteLLM 1.106.0 and later whenever LiteLLM used the model list inside its package: with `LITELLM_LOCAL_MODEL_COST_MAP=True`, after a failed download of the current list, and on LiteLLM 1.114 in the first moments of a process. LiteLLM removes audio for a model its list does not mark audio capable, and the packaged list does not know `gpt-6.3-astra`. The router now passes the capability to LiteLLM for the one request and changes nothing in LiteLLM's model list. A model the registry says cannot take audio is still refused before anything is sent.
+
+**Fixed:** every OpenAI Responses call failed on LiteLLM 1.106.0 and later with `PROVIDER_ERROR` "Provider request failed", before any request left. LiteLLM began passing `drop_params`, and later `target_trims_breakpoints`, to an internal function the router overrides. The override now accepts and forwards them.
+
+**Fixed:** a malformed content part on that route is refused as `INVALID_INPUT` on every supported LiteLLM. LiteLLM 1.114 used to raise on it first, which was reported as `PROVIDER_ERROR`.
+
+**Fixed:** Gemini clients now name Google's `v1beta` API. google-genai 3.0 changed its default to `v1`, where preview models do not exist, so `gemini-3-flash-preview` answered 404 on a fresh install.
+
+**Tests:** GitHub runs the suite on every push and pull request, on LiteLLM 1.100.1, 1.106.6 and 1.114.2, each with google-genai 2.23.0 and 3.12.0, and each on both of LiteLLM's model lists. `scripts/test_litellm_versions.py` runs the same matrix on a PC.
 
 ## 3.63.1 - 2026-12-22
 

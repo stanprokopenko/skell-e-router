@@ -38,6 +38,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import tomllib
 from pathlib import Path
 from typing import NamedTuple
 
@@ -73,8 +74,6 @@ def show(command, **kwargs) -> int:
 
 
 def pyproject() -> dict:
-    import tomllib  # Python 3.11. Here, so the script's own tests also load on 3.10.
-
     return tomllib.loads((REPO / "pyproject.toml").read_text(encoding="utf-8"))
 
 

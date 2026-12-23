@@ -4,6 +4,8 @@ Simple AI router using LiteLLM with Gemini Deep Research Agent support.
 
 ## Install
 
+Needs Python 3.11 or later.
+
 ```bash
 pip install git+https://github.com/stanprokopenko/skell-e-router@main
 ```
