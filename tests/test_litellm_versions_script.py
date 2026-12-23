@@ -19,7 +19,7 @@ LISTED = {"litellm": ["1.100.1", "1.106.6"], "google-genai": ["2.23.0", "3.12.0"
 
 def finished(env, code=0, passed=3):
     """What a pytest run leaves behind: its count of passed tests and its exit code."""
-    Path(env["SKELL_E_ROUTER_LITELLM_VERSIONS_RUN"]).write_text(str(passed), encoding="utf-8")
+    Path(env["SKELL_E_ROUTER_PASSED_COUNT_FILE"]).write_text(str(passed), encoding="utf-8")
     return code
 
 
@@ -134,12 +134,29 @@ def test_a_run_that_passed_no_test_is_a_failure(script, monkeypatch, tmp_path, c
 def test_pytest_reports_how_many_tests_passed(monkeypatch, tmp_path):
     """The other half of the check above: tests/conftest.py writes the count."""
     count = tmp_path / "passed"
-    monkeypatch.setenv("SKELL_E_ROUTER_LITELLM_VERSIONS_RUN", str(count))
+    monkeypatch.setenv("SKELL_E_ROUTER_PASSED_COUNT_FILE", str(count))
+    monkeypatch.setenv("SKELL_E_ROUTER_LITELLM_VERSIONS_RUN", "1")
 
     conftest.pytest_terminal_summary(SimpleNamespace(stats={"passed": ["a", "b"], "skipped": ["c"]}))
     assert count.read_text(encoding="utf-8") == "2"
     conftest.pytest_terminal_summary(SimpleNamespace(stats={}))
     assert count.read_text(encoding="utf-8") == "0"
+
+
+def test_the_flag_that_hides_the_note_writes_no_file(monkeypatch, tmp_path):
+    """Regression: a run by hand with SKELL_E_ROUTER_LITELLM_VERSIONS_RUN=1 overwrote a file named 1."""
+    monkeypatch.delenv("SKELL_E_ROUTER_PASSED_COUNT_FILE", raising=False)
+    monkeypatch.setenv("SKELL_E_ROUTER_LITELLM_VERSIONS_RUN", "1")
+    monkeypatch.chdir(tmp_path)
+    bystander = tmp_path / "1"
+    bystander.write_text("mine", encoding="utf-8")
+    lines = []
+
+    conftest.pytest_terminal_summary(SimpleNamespace(stats={"passed": ["a"]}, write_line=lines.append))
+
+    assert bystander.read_text(encoding="utf-8") == "mine"
+    assert list(tmp_path.iterdir()) == [bystander]
+    assert lines == []
 
 
 @pytest.fixture

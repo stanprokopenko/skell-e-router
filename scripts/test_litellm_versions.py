@@ -155,7 +155,8 @@ def run_suite(python: Path, model_list: str, pytest_args: list[str]) -> str:
     with tempfile.TemporaryDirectory() as folder:
         passed = Path(folder) / "passed"
         code = show([python, "-m", "pytest", "-q", "-rfEs", "-p", "no:cacheprovider", "tests", *pytest_args],
-                    cwd=REPO, env={**os.environ, "SKELL_E_ROUTER_LITELLM_VERSIONS_RUN": str(passed),
+                    cwd=REPO, env={**os.environ, "SKELL_E_ROUTER_LITELLM_VERSIONS_RUN": "1",
+                                   "SKELL_E_ROUTER_PASSED_COUNT_FILE": str(passed),
                                    "LITELLM_LOCAL_MODEL_COST_MAP": MODEL_LISTS[model_list],
                                    "SKELL_E_ROUTER_EXPECT_MODEL_LIST": model_list})
         count = int(passed.read_text(encoding="utf-8")) if passed.is_file() else 0

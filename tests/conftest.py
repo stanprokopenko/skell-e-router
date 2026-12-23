@@ -55,9 +55,10 @@ def pytest_sessionstart(session):
 
 def pytest_terminal_summary(terminalreporter):
     """One pair of versions on one model list is not what ships. Say so after every run."""
-    passed_file = os.environ.get("SKELL_E_ROUTER_LITELLM_VERSIONS_RUN")
-    if passed_file:  # set by the script, which fails a run in which no test passed
-        Path(passed_file).write_text(str(len(terminalreporter.stats.get("passed", []))), encoding="utf-8")
+    count_file = os.environ.get("SKELL_E_ROUTER_PASSED_COUNT_FILE")
+    if count_file:  # set by the script, which fails a run in which no test passed
+        Path(count_file).write_text(str(len(terminalreporter.stats.get("passed", []))), encoding="utf-8")
+    if os.environ.get("SKELL_E_ROUTER_LITELLM_VERSIONS_RUN"):  # hides the note below, any value
         return
     terminalreporter.write_line(
         f"This run covers LiteLLM {version('litellm')} on its {_litellm_model_list()} model list with "
