@@ -650,21 +650,22 @@ def test_a_step_restarted_with_only_its_second_half_is_not_a_whole_report(google
 
 
 @BOTH
-@pytest.mark.parametrize("saved", ["no report", "the report"])
+@pytest.mark.parametrize("saved", ["no report", "shorter than the plan", "the whole report"])
 def test_text_from_a_stream_that_never_closed_is_not_the_report(google, entry, saved, monkeypatch):
     """The plan arrives whole, a thought starts and the line drops. The status read says completed."""
     monkeypatch.setattr(dr, "RECONNECTS_BEFORE_STATUS_READ", 1)
     google.events = EVENTS[:5] + [
         {"event_type": "step.start", "index": 1, "step": {"type": "model_output"}}, text_delta(1, PLAN),
         {"event_type": "step.stop", "index": 1}, {"event_type": "step.start", "index": 2, "step": {"type": "thought"}}]
-    if saved == "no report":
-        google.final = {**STARTED, "status": "completed", "usage": USAGE}
-        error = failed_stream(entry)
-        assert (error.code, error.details["interaction_id"]) == ("REPORT_UNAVAILABLE", ID)
-    else:
-        google.final = stored_report(REPORT[:25])
+    if saved == "the whole report":
+        google.final = FINISHED
         result, _ = run_stream(entry)
-        assert result.text == REPORT[:25]
+        assert_full_report(result)
+        return
+    google.final = ({**STARTED, "status": "completed", "usage": USAGE} if saved == "no report"
+                    else stored_report(REPORT[:25]))
+    error = failed_stream(entry)
+    assert (error.code, error.details["interaction_id"]) == ("REPORT_UNAVAILABLE", ID)
 
 
 @BOTH
@@ -747,3 +748,48 @@ def test_a_time_limit_of_zero_starts_no_research(google, entry):
     assert raised.value.code == "TIMEOUT"
     time.sleep(2.5)  # a start sent from a helper thread would have arrived by now
     assert google.requests == []
+
+
+# Review round 3, 2026-12-22. Each test below failed on d15b745 on google-genai
+# 2.23.0 and 3.12.0, except the "whole" variants, which guard the saved copy.
+
+@BOTH
+@pytest.mark.parametrize("resume", ["nothing", "only the closing event"])
+@pytest.mark.parametrize("saved", ["cut short", "whole"])
+def test_a_failed_reconnect_does_not_erase_what_the_stream_delivered(google, entry, resume, saved):
+    """Ten numbered characters, then the other 128, then the line drops before the closing event.
+
+    The resume replays nothing. d15b745 forgot the 128 at the reconnect, so a
+    saved copy of 25 characters came back as the completed report.
+    """
+    google.events = EVENTS[:6] + [text_delta(1, REPORT[:10], event_id="v1_dGVu"), text_delta(1, REPORT[10:])]
+    google.resumes = [[] if resume == "nothing" else [COMPLETED]]
+    google.final = stored_report(REPORT[:25]) if saved == "cut short" else FINISHED
+    if saved == "whole":
+        result, _ = run_stream(entry)
+        assert_full_report(result)
+    else:
+        error = failed_stream(entry)
+        assert (error.code, error.details["interaction_id"]) == ("REPORT_UNAVAILABLE", ID)
+    assert count(google, "start") == 1
+
+
+@BOTH
+def test_a_blank_stream_does_not_override_a_saved_report(google, entry):
+    google.events = EVENTS[:6] + [text_delta(1, " " * 20), {"event_type": "step.stop", "index": 1}, COMPLETED]
+    google.final = stored_report("Done")
+    result, _ = run_stream(entry)
+    assert result.text == "Done"
+
+
+def test_an_event_that_is_handed_over_after_the_deadline_is_not_used():
+    """The wait can wake late. The deadline is checked again before the event is used."""
+    stream = dr._BoundedStream(lambda: iter(()), time.time() + 0.2)
+
+    def wake_late(timeout=None):
+        time.sleep(0.4)
+        return ("event", "a closing event")
+
+    stream._events.get = wake_late
+    assert list(stream) == []
+    assert stream.timed_out

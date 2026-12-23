@@ -670,7 +670,21 @@ class _StreamStep:
     split: bool = False  # its text arrived over more than one connection
     closed: bool = False  # it ended on the connection it began on
     before: str = ""  # the text it held when a replay started it again
-    delivered: str = ""  # its text if Google replays exactly what followed the last numbered event
+    delivered: str = ""  # the most text the stream has shown for it that no replay contradicted
+    cursor: int = 0  # where in ``delivered`` the next text is expected; a replay moves it back
+
+    def deliver(self, text: str):
+        """Add text to ``delivered``. A replay of text already held changes nothing."""
+        held = self.delivered[self.cursor:]
+        if held.startswith(text):
+            self.cursor += len(text)
+            return
+        if not text.startswith(held):
+            # The replay disagrees with what was held from here on. Keep what agrees.
+            self.delivered = self.delivered[:self.cursor]
+            held = ""
+        self.delivered += text[len(held):]
+        self.cursor = len(self.delivered)
 
 
 class _StreamRun:
@@ -686,13 +700,17 @@ class _StreamRun:
         self.stored = None  # (interaction, error) once the stored task was read after reconnects failed
         self.steps: dict[int, _StreamStep] = {}
         self._sent: dict[int, int] = {}  # characters of each step already given to the caller
-        self._numbered: dict[int, int] = {}  # length of each step's text at the last event that had an id
+        self._numbered: dict[int, int] = {}  # each step's cursor at the last event that had an id
 
     def reconnect(self):
-        """Count a new connection. Google replays what followed the last numbered event."""
+        """Count a new connection. Google replays what followed the last numbered event.
+
+        What a step already delivered stays. Only the place where its next text
+        is expected moves back, so a resume that replays nothing erases nothing.
+        """
         self.connection += 1
         for index, step in self.steps.items():
-            step.delivered = step.delivered[:self._numbered.get(index, 0)]
+            step.cursor = self._numbered.get(index, 0)
 
     def take(self, chunk):
         """Record one stream event and yield the (kind, content) pairs the caller sees."""
@@ -714,7 +732,8 @@ class _StreamRun:
             # A replayed step starts over, so its text replaces what was collected.
             replaced = self.steps.get(index)
             self.steps[index] = _StreamStep(getattr(getattr(chunk, 'step', None), 'type', None), self.connection,
-                                            before=replaced.text if replaced else "")
+                                            before=replaced.text if replaced else "",
+                                            delivered=replaced.delivered if replaced else "")
 
         elif kind in _DELTA_EVENTS:
             delta = getattr(chunk, 'delta', None)
@@ -729,7 +748,7 @@ class _StreamRun:
                     step.split = True
                 text = text if isinstance(text, str) else ""
                 step.text += text
-                step.delivered += text
+                step.deliver(text)
                 sent = self._sent.get(index, 0)
                 if len(step.text) > sent:
                     self._sent[index] = len(step.text)
@@ -755,7 +774,7 @@ class _StreamRun:
             self.error = "retryable" if retryable else "permanent"
 
         if getattr(chunk, 'event_id', None):
-            self._numbered = {index: len(step.delivered) for index, step in self.steps.items()}
+            self._numbered = {index: step.cursor for index, step in self.steps.items()}
 
     def report(self) -> tuple[str, bool, str]:
         """The streamed final answer, whether it can be returned as the report, and what was delivered.
@@ -767,9 +786,9 @@ class _StreamRun:
         closing event nothing says the last output seen is the final one. A
         step a reconnect cut in two can hold a gap or a repeat.
 
-        The third value is the answer as it reads if Google replays exactly
-        what followed the last numbered event. It is never returned as the
-        report. It shows when a saved copy stops partway through what arrived.
+        The third value is the most text the stream has shown for the answer
+        that no replay contradicted. It is never returned as the report. A
+        saved copy shorter than it is missing text the stream delivered.
         """
         answer = []
         collecting = False
@@ -857,8 +876,10 @@ class _BoundedStream:
                     pass
             if item is None:
                 self.timed_out = True
-            elif item[0] == "event":
+            elif item[0] == "event" and time.time() < self._deadline:
                 return item[1]
+            elif item[0] == "event":
+                self.timed_out = True  # the wait woke late; the event came after the deadline
             elif item[0] == "error":
                 self.error = item[1]
             self._done = True
@@ -1039,9 +1060,13 @@ def _finish_stream(client, run: _StreamRun, start_time: float, timeout: float) -
 
     - The stream closed and the answer arrived whole: the saved text or the
       streamed text, whichever is longer.
-    - Otherwise the saved text, unless it stops partway through what the
-      stream delivered. Then neither can be trusted.
-    - A completed task with no report left after that is an error.
+    - Otherwise the saved text, unless it is shorter than what the stream
+      delivered. Then the saved copy is missing text and the stream cannot
+      vouch for its own, so neither is returned.
+    - A completed task with no report left after that is an error. Text the
+      stream delivered is never replaced by less and returned as complete.
+
+    Blank text is no candidate on either side.
     """
     closing = run.closing
     status = getattr(closing, 'status', None)
@@ -1078,11 +1103,10 @@ def _finish_stream(client, run: _StreamRun, start_time: float, timeout: float) -
     saved_text = result.text
     if isinstance(saved_text, str) or not saved_text:
         saved_text = saved_text if isinstance(saved_text, str) and saved_text.strip() else ""
-        if whole and len(streamed) > len(saved_text):
+        if whole and streamed.strip() and len(streamed) > len(saved_text):
             text = streamed
-        elif (not whole and status == "completed" and saved_text
-                and len(delivered) > len(saved_text) and delivered.startswith(saved_text)):
-            text = ""  # the saved copy stops partway through what the stream delivered
+        elif not whole and status == "completed" and delivered.strip() and len(delivered) > len(saved_text):
+            text = ""  # the saved copy holds less than the stream delivered
         else:
             text = saved_text
         result.text = text if text.strip() else None

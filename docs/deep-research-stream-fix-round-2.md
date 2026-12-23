@@ -46,6 +46,17 @@ Before sending this round I had a blind reviewer attack the time limit and the r
 - A limit of infinity crashed the wait on the helper thread after the start was sent. Waits now run in slices of 60 seconds, and request timeouts handed to the SDK are capped at 3600. Test: `test_a_time_limit_without_end_works`.
 - Two of my tests passed with their guard removed, because they counted requests at the moment of the raise. They now wait before counting, and both fail with the guards removed.
 
+## Round 3 findings
+
+The note is `git show 4a356c0`. One commit answers it.
+
+- **D3A, high, fixed.** A reconnect cut each step's record of delivered text back to the last numbered event before Google replayed anything. When the resume replayed nothing, the record of 138 characters was down to 10, and a saved copy of 25 passed as complete. `_StreamStep.deliver` now keeps the record across reconnects. A reconnect only moves the place where the next text is expected, a replay of text already held changes nothing, and a replay that disagrees replaces the record from that point. The rule in `_finish_stream` is also simpler and stricter: when the stream cannot vouch for its own text, a saved copy is returned only if it is at least as long as what the stream delivered. The check no longer needs the saved copy to be a prefix. Tests: `test_a_failed_reconnect_does_not_erase_what_the_stream_delivered`, `test_text_from_a_stream_that_never_closed_is_not_the_report`.
+- **D3B, medium, fixed.** Blank text is no candidate on either side, so 20 streamed spaces no longer beat a saved `Done`. Test: `test_a_blank_stream_does_not_override_a_saved_report`.
+- **D3D, medium, fixed.** `_BoundedStream.__next__` checks the deadline again after the wait wakes and before it hands the event over. Test: `test_an_event_that_is_handed_over_after_the_deadline_is_not_used`.
+- **D3C, medium, filed in `docs/TASKS.md`.** A helper thread can outlive the deadline on a start that Google accepted and never answered, and a paused generator lets the queue grow. The caller is released on time in both cases. Bounding the queue means the helper must wait on the consumer, which changes how a stream is abandoned, so it is not a change for a one-commit check.
+
+One wrong refusal is now possible and accepted: a stream that never closed after showing a long plan, when the finished report is shorter than that plan. The call raises `REPORT_UNAVAILABLE` with the id, and `get_research_status` returns the report.
+
 ## Added beyond the five findings
 
 - **The SDK resent the start request.** google-genai resends a request after a 408, 409, 429 or 5xx reply. One 503 to `create` gave 4 POSTs on 2.23.0 and 5 on 3.12.0. `_get_start_client` builds a client that sends a request once, and all three ways of starting research use it: streamed, generator and polled. Reads keep the SDK's retries. `attempts: 1` alone still left one resend on 2.23.0, so the retryable status list is narrowed to 599, which Google never sends. Test: `test_a_start_google_rejects_is_sent_once`.
@@ -81,6 +92,7 @@ Before sending this round I had a blind reviewer attack the time limit and the r
 ## Evidence
 
 - Round 1: each new test fails on `fc852bf` for at least one entry point, 48 of 61 on google-genai 2.23.0 and 46 on 3.12.0. On that code the generator has no `timeout` argument, so its variants fail at the call; the `ask` variants fail on the behaviour.
+- Round 3: 9 of the 17 tests added or changed since `d15b745` fail on `d15b745`, on google-genai 2.23.0 and on 3.12.0. The other 8 are guards.
 - Round 2: 34 of the 44 tests added since `22f0efb` fail on `22f0efb`, on google-genai 2.23.0 and on 3.12.0. The other 10 are guards that passed before and must keep passing.
 - The round 2 reviewer's reproductions, with its numbers, against the fix on both SDKs: the 25 character saved copy returns all 138 characters; the empty saved copy raises `REPORT_UNAVAILABLE` with the id; a 0.2 second limit with a 429 and `Retry-After: 1`, and with repeated 503s, raises `TIMEOUT` 0.2 seconds after the start request. Script and logs: `.agent-scratch/2026-12-22-deep-research-round-2/round3/` in the main checkout.
 - Full suite at `275195a`: 2,124 passed on each of LiteLLM 1.100.1, 1.106.6 and 1.114.2, all with google-genai 3.12.0.
