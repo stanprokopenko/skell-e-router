@@ -278,6 +278,28 @@ The router always passes the key it found to the provider, so LiteLLM and the pr
 
 Call `clear_vault_cache()` on sign-out to forget vault results and discard outstanding reads. `vault_retry_at(name)` returns the retry deadline on the Python `time.monotonic()` clock for a cached item or vault search failure, or `None` without a cached failure. Neither function starts a lookup.
 
+## Testing and releasing
+
+GitHub runs the whole offline suite on every push and pull request, once for each supported LiteLLM with each supported google-genai. Each of those runs twice, on the model list LiteLLM downloads and on the one inside its package, which Solar Sailer uses. The result shows on the commit and on the pull request. The workflow is `.github/workflows/tests.yml`. It has no secrets and makes no provider calls. It runs on Linux with Python 3.11, so three Windows-only tests are skipped there. Run the suite on Windows to cover them.
+
+The supported versions are listed once, in `pyproject.toml` under `[tool.skell-e-router.tested-versions]`. To add or drop one, edit that list. The script and the workflow both read it. The script stops if the list misses the minimum LiteLLM in `dependencies`. When skell-e-web is checked out next to this repo, it also stops if the list misses that repo's production pin or if it cannot read one exact `litellm==` pin there. GitHub cannot see skell-e-web, so when its pin changes, update the list here.
+
+Run the same matrix locally with Python 3.11 or later:
+
+```bash
+python scripts/test_litellm_versions.py --venv-dir <folder for the environments>
+python scripts/test_litellm_versions.py --venv-dir <folder> --litellm 1.106.6 --google-genai 3.12.0  # one failing combination
+python scripts/test_litellm_versions.py --venv-dir <folder> --also 1.115.0  # a LiteLLM you plan to move to
+```
+
+Plain `pytest tests` covers only the versions installed. On LiteLLM 1.100.1 two streaming tests in `tests/test_output_limits.py` fail until the `o200k_base` tokenizer has been downloaded once: `python -c "import tiktoken; tiktoken.get_encoding('o200k_base')"`. The script does this itself.
+
+Before a release:
+
+1. Run the script on a PC with skell-e-web checked out, so its production pin is compared with the list. `--list-json` makes only that check, in seconds.
+2. Bump `version` in `pyproject.toml` and add the entry to `CHANGELOG.md`.
+3. Push, and wait for every combination to pass on that commit. Do not build a wheel or move another repo's pin to a commit with a failed run.
+
 ## Documentation
 
 Version 3.31.1 derives `__version__` from the installed distribution metadata (`importlib.metadata`) instead of a hardcoded literal, which had drifted (3.31.0 reported itself as 3.30.1). Uninstalled source checkouts report `0.0.0+uninstalled`.

@@ -1,0 +1,56 @@
+# Runs the offline suite on every supported LiteLLM and google-genai version.
+# The versions come from [tool.skell-e-router.tested-versions] in pyproject.toml.
+# No secrets, no provider calls, nothing published.
+name: Tests
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  versions:
+    name: Read the version list
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.list.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.11"
+      - id: list
+        run: |
+          matrix="$(python scripts/test_litellm_versions.py --list-json)"
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+
+  suite:
+    name: LiteLLM ${{ matrix.litellm }}, google-genai ${{ matrix.google_genai }}
+    needs: versions
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.versions.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.11" # what skell-e-web and Solar Sailer run
+      - name: Run the suite
+        env:
+          LITELLM_VERSION: ${{ matrix.litellm }}
+          GENAI_VERSION: ${{ matrix.google_genai }}
+        run: >
+          python scripts/test_litellm_versions.py
+          --venv-dir "$RUNNER_TEMP/venvs"
+          --litellm "$LITELLM_VERSION"
+          --google-genai "$GENAI_VERSION"
