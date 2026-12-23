@@ -14,6 +14,7 @@ for _name in tuple(os.environ):
 os.environ.pop("SKELL_E_ROUTER_OP_VAULT", None)
 
 from importlib.metadata import version
+from pathlib import Path
 
 import pytest
 
@@ -53,13 +54,16 @@ def pytest_sessionstart(session):
 
 
 def pytest_terminal_summary(terminalreporter):
-    """One LiteLLM version on one model list is not what ships. Say so after every run."""
-    if os.environ.get("SKELL_E_ROUTER_LITELLM_VERSIONS_RUN"):
+    """One pair of versions on one model list is not what ships. Say so after every run."""
+    count_file = os.environ.get("SKELL_E_ROUTER_PASSED_COUNT_FILE")
+    if count_file:  # set by the script, which fails a run in which no test passed
+        Path(count_file).write_text(str(len(terminalreporter.stats.get("passed", []))), encoding="utf-8")
+    if os.environ.get("SKELL_E_ROUTER_LITELLM_VERSIONS_RUN"):  # hides the note below, any value
         return
     terminalreporter.write_line(
-        f"This run covers LiteLLM {version('litellm')} on its {_litellm_model_list()} model list only. "
-        "Before merging, run python scripts/test_litellm_versions.py: it also tests the version "
-        "skell-e-web ships, each on both model lists.")
+        f"This run covers LiteLLM {version('litellm')} on its {_litellm_model_list()} model list with "
+        f"google-genai {version('google-genai')} only. GitHub runs every supported version on both model "
+        "lists on each push. To do it here, run python scripts/test_litellm_versions.py.")
 
 
 @pytest.fixture(autouse=True)
