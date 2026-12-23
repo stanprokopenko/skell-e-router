@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+**Fixed:** audio sent to `gpt-6.3-astra` was refused with `INVALID_INPUT` "Audio input would not reach OpenAI as audio" on LiteLLM 1.106.0 and later whenever LiteLLM used the model list inside its package: with `LITELLM_LOCAL_MODEL_COST_MAP=True`, after a failed download of the current list, and on LiteLLM 1.114 in the first moments of a process. LiteLLM removes audio for a model its list does not mark audio capable, and the packaged list does not know `gpt-6.3-astra`. The router now passes the capability to LiteLLM for the one request and changes nothing in LiteLLM's model list. A model the registry says cannot take audio is still refused before anything is sent.
+
 ## 3.63.0 - 2026-12-21
 
 Add `claude-opus-5-6` and `claude-sonnet-5-6` (released 2026-12-21). Direct Anthropic SDK, 1M context, 128k max output, effort `low` through `max` with `medium` as Anthropic's default on both. Adaptive thinking is always on and cannot be turned off; Sonnet 5.6 rejects the `between_tools` setting Sonnet 5.5 accepts. No sampling parameters, thinking budgets or prefill; forced tool choices are coerced to `auto`. Opus 5.6 is $4/$20 per 1M tokens with $0.20 cache reads, Sonnet 5.6 $2/$10 with $0.10 cache reads, both unchanged from 5.5.
