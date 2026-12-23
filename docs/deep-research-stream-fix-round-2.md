@@ -1,11 +1,11 @@
-For developers reviewing `fix/deep-research-sdk3` after review round 1. The code fix is commit `27f7049`, on top of `fc852bf`. Round 1's note is `docs/deep-research-stream-review-2026-12-22.md` on branch `review/dr-fc852bf-2026-12-22` (`git show c94330a`). All code changes are in `skell_e_router/gemini_deep_research.py`.
+For developers reviewing `fix/deep-research-sdk3` after review rounds 1 and 2. The fix sits on top of `fc852bf`: round 1 is answered in `27f7049`, round 2 in the commit after `22f0efb`. Round 1's note is `git show c94330a`, round 2's is `git show 264fc80`, both on branch `review/dr-fc852bf-2026-12-22`. All code changes are in `skell_e_router/gemini_deep_research.py`.
 
 ## What was rebuilt
 
 `ask_deep_research(stream=True)` and `stream_deep_research()` each had their own copy of the stream loop, and the two had drifted. Both now run through three shared pieces:
 
 - `_StreamRun` records what the stream delivered: the id, the last event id, the closing interaction and the text of each step.
-- `_research_events` starts the task once, reads the stream and reconnects.
+- `_research_events` starts the task once, reads the stream and reconnects. Each connection is a `_BoundedStream`, which opens and reads the stream on a helper thread so that nothing is waited on past the deadline.
 - `_finish_stream` builds the result, reading the stored task once through `_read_stored`.
 
 ## The five findings
@@ -20,6 +20,32 @@ All five were real. One half of finding 5 is answered differently from what the 
    - Doubling: confirmed. Text is kept per step index. A replayed `step.start` resets its step, and text already passed to the caller is not passed again. A step whose text arrived over two connections is marked split, and a split report is never returned from the stream: the stored copy is used, or the call raises `REPORT_UNAVAILABLE` with the id. Tests: `test_a_replayed_report_is_not_doubled`, `test_a_report_cut_by_a_reconnect_needs_the_stored_copy`.
    - Planning text: the cause is confirmed, the requested outcome is not what I built. `fc852bf` joined every `model_output` step, including ones before the question. The note asks for the plan to be left out when the steps are plan, thought, report. google-genai 3.12 defines `output_text` as every `model_output` step after the last `user_input` with thought steps skipped, so on 3.12 `get_research_status` already returns plan and report together for those steps. 2.23 stops at the thought. I applied the 3.12 rule in `_report_text` for every SDK and path. Cutting at a thought would drop the first half of a report the model wrote around a thought, and Google's newer rule says that happens. Tests: `test_the_report_is_the_output_after_the_question`, `test_streamed_steps_give_the_same_report_as_stored_steps`.
 
+## Round 2 findings
+
+Both HIGHs and the three other corrections were real. All are fixed.
+
+1. **A saved report replaced a longer streamed one, and no text counted as success.** `_finish_stream` now picks the report in one place.
+   - The stream closed and the answer arrived whole: the saved text or the streamed text, whichever is longer. A tie goes to the saved copy.
+   - Otherwise the saved text is used, unless it stops partway through what the stream delivered. For that check `_StreamRun` keeps a second copy of each step's text, rebuilt on each reconnect from the last numbered event, which is exact if Google replays what followed that event. It is never returned as the report. It only shows that a saved copy is cut short, and then the call raises `REPORT_UNAVAILABLE`.
+   - A `completed` task with no text left, or only white space, raises `REPORT_UNAVAILABLE` with the id. Before, an empty saved copy returned success.
+   - A closing event that carries its own text goes through the same choice.
+   - Tests: `test_a_shorter_saved_report_does_not_replace_the_streamed_one`, `test_a_longer_saved_report_is_returned`, `test_a_finished_task_with_no_report_anywhere_is_not_a_success`, `test_a_report_cut_by_a_reconnect_is_not_returned_from_a_saved_copy_cut_short`, `test_a_replayed_piece_of_text_does_not_hide_a_saved_copy_cut_short`, `test_a_report_of_only_white_space_is_not_a_success`.
+2. **Reconnects outlasted the timeout.** A request timeout cannot bound the SDK's own retries, and a check between events only runs when an event arrives. `_BoundedStream` runs the call that opens a stream and every read of it on a helper thread and hands events over through a queue, waiting no longer than the time left. This covers the first stream as well as resumes, so the silent first connection from round 1's follow-ups is bounded too. The deadline is checked again after the pause between reconnects, and an event that arrives late, a closing event included, is not accepted. A time limit that has already passed starts no research. The reviewer's reproductions with a 0.2 second limit now raise `TIMEOUT` 0.2 seconds after the start request on both SDKs; they took 1.02 seconds with a 429 and `Retry-After: 1`, and 3.2 and 7 seconds with repeated 503s. Tests: `test_a_resume_the_sdk_keeps_retrying_ends_at_the_time_limit`, `test_no_resume_is_sent_once_the_wait_has_used_the_time_limit`, `test_a_stream_that_goes_silent_ends_at_the_time_limit`, `test_a_time_limit_of_zero_starts_no_research`.
+3. **Token counts.** `_fill_usage` fills each count the stored task lacks from the closing event. A zero stays, and nothing is added. Test: `test_token_counts_are_filled_field_by_field`.
+4. **A failed task got streamed text as its report.** When the stream never closed and the status read says `failed`, `cancelled` or `budget_exceeded`, the result is the stored task as it is. Test: `test_a_failed_task_does_not_get_streamed_text_as_its_report`.
+5. **Documentation.** The caller documentation no longer says that an error without an id means nothing started, and it says progress text can repeat after a reconnect. It has a new section on saving the id and reading the task before starting again. The same advice is in `CHANGELOG.md` under Unreleased.
+
+From the reviewer's follow-ups I took one, because the branch's own new error depended on it: the task id now comes from any event that names it, so a status update followed by an error, or a lone closing event, no longer leaves the caller without an id. Tests: `test_the_task_id_is_taken_from_any_event_that_names_it`, `test_a_lone_closing_event_is_read_by_its_id`. The polling follow-ups are in `docs/TASKS.md` and unchanged.
+
+The time limit counts from the moment the clients are built, as on main. Building the two clients and looking up the key happen before it. `_build_client` also touches `client.interactions`, because the SDK builds that part on first use and it took one to two seconds of a small limit.
+
+Before sending this round I had a blind reviewer attack the time limit and the report choice. It found no path past the limit, no second start and no hang. It did find these, all fixed:
+
+- Text from a stream that never reached its closing event counted as a whole report, so a plan could be returned as the report after a drop. Streamed text now counts only after the closing event. Test: `test_text_from_a_stream_that_never_closed_is_not_the_report`.
+- A resume that sent `step.start` again and then only the rest of the text made the second half look like a whole step. A restarted step must begin with the text it replaced. Test: `test_a_step_restarted_with_only_its_second_half_is_not_a_whole_report`.
+- A limit of infinity crashed the wait on the helper thread after the start was sent. Waits now run in slices of 60 seconds, and request timeouts handed to the SDK are capped at 3600. Test: `test_a_time_limit_without_end_works`.
+- Two of my tests passed with their guard removed, because they counted requests at the moment of the raise. They now wait before counting, and both fail with the guards removed.
+
 ## Added beyond the five findings
 
 - **The SDK resent the start request.** google-genai resends a request after a 408, 409, 429 or 5xx reply. One 503 to `create` gave 4 POSTs on 2.23.0 and 5 on 3.12.0. `_get_start_client` builds a client that sends a request once, and all three ways of starting research use it: streamed, generator and polled. Reads keep the SDK's retries. `attempts: 1` alone still left one resend on 2.23.0, so the retryable status list is narrowed to 599, which Google never sends. Test: `test_a_start_google_rejects_is_sent_once`.
@@ -29,7 +55,10 @@ All five were real. One half of finding 5 is answered differently from what the 
 
 - `stream_deep_research()` has a `timeout` argument and can raise `TIMEOUT`, `STREAM_ERROR` and `PROVIDER_ERROR`. It used to swallow these and reconnect.
 - A failed start is not retried. `ask_deep_research(stream=True)` used to try `create` three times. The error is `STREAM_FAILED` with the real category and `status_code`; before it carried `reconnect_attempts` and `last_error`. A start rejected with 429 or 5xx fails at once on every path, because the SDK no longer resends it.
-- `timeout` now also stops a stream that is still sending, and covers the final read.
+- `timeout` is a ceiling on the whole wait: a stream that is still sending, a silent stream, the SDK's retries, the pauses between reconnects and the final read. A closing event that arrives after it is not accepted. A limit of zero starts no research.
+- A `completed` task with no report text raises `REPORT_UNAVAILABLE`. It used to return `text=None`.
+- The report is the longer of the saved text and the text streamed whole.
+- Each stream is read on a daemon helper thread. A thread left behind at the deadline ends when its request does.
 - New error codes: `REPORT_UNAVAILABLE` and `CALLBACK_ERROR`. Errors raised after the task has an id carry `details["interaction_id"]`.
 - `duration_seconds` includes the final read.
 - When the stored read is stale or fails, the result has the streamed text, status and token counts, but `outputs` and `citations` are empty and `raw_interaction` is the closing event's interaction.
@@ -41,15 +70,18 @@ All five were real. One half of finding 5 is answered differently from what the 
 
 ## Known limits, left as they are
 
-- The stream that starts research has no read timeout, so a first connection that goes silent can outlast `timeout`. In `docs/TASKS.md`.
-- Thought progress can repeat after a reconnect. Report text can repeat in the progress events when a resume opens in the middle of a step. The result text is unaffected.
+- The request that starts research has no request timeout. The caller is released at the deadline, but if the limit passes while that request is in flight the error has no id and Google may still have started the task. In `docs/TASKS.md`.
+- Thought progress can repeat after a reconnect. Report text can repeat in the progress events when a resume opens in the middle of a step. The result text is unaffected. Dropping the repeat would mean trusting Google's replay rule, and guessing it wrong would drop new text instead.
 - A report that arrived whole on one connection, whose `step.stop` arrived on the next, is treated as split. With no stored copy that raises `REPORT_UNAVAILABLE`.
 - An `incomplete` stream with a split report and a stale stored read returns `text=None`.
+- After the deadline, a helper thread that is still inside an SDK call can send the SDK's remaining retries of a read. The caller is not held, and no start is ever among them.
+- `ask_deep_research` resolves citation links after the research returns, outside the time limit. Older code, in `docs/TASKS.md`.
 - `_get_start_client` is checked on google-genai 2.23.0 and 3.12.0 only.
 
 ## Evidence
 
-- Each new test fails on `fc852bf` for at least one entry point: 48 of 61 tests in `tests/test_deep_research_current_sdk.py` fail there on google-genai 2.23.0 and 46 on 3.12.0. On the old code the generator has no `timeout` argument, so its variants fail at the call; the `ask` variants fail on the behaviour.
-- Full suite at `27f7049`: 2,078 passed on each of LiteLLM 1.100.1, 1.106.6 and 1.114.2, all with google-genai 3.12.0. The Deep Research, credential and config test files, 245 tests, also pass on google-genai 2.23.0 with LiteLLM 1.100.1.
-- One real streamed run on google-genai 3.12.0, 2026-12-22, about $0.25: one POST, one GET, status `completed`, 427 characters streamed and returned, 46,601 input and 975 output tokens. It ran before the start client, the report rule and the status reads were added. Those are covered offline with the real SDK behind a mock transport.
-- The same finished task read back with `get_research_status` on the final code gives the same 427 characters and token counts on google-genai 2.23.0 and 3.12.0.
+- Round 1: each new test fails on `fc852bf` for at least one entry point, 48 of 61 on google-genai 2.23.0 and 46 on 3.12.0. On that code the generator has no `timeout` argument, so its variants fail at the call; the `ask` variants fail on the behaviour.
+- Round 2: 34 of the 44 tests added since `22f0efb` fail on `22f0efb`, on google-genai 2.23.0 and on 3.12.0. The other 10 are guards that passed before and must keep passing.
+- The round 2 reviewer's reproductions, with its numbers, against the fix on both SDKs: the 25 character saved copy returns all 138 characters; the empty saved copy raises `REPORT_UNAVAILABLE` with the id; a 0.2 second limit with a 429 and `Retry-After: 1`, and with repeated 503s, raises `TIMEOUT` 0.2 seconds after the start request. Script and logs: `.agent-scratch/2026-12-22-deep-research-round-2/round3/` in the main checkout.
+- The Deep Research, credential, config and API version test files, 302 tests, pass on google-genai 2.23.0 with LiteLLM 1.100.1 and on 3.12.0 with 1.106.6.
+- One real streamed run on google-genai 3.12.0, 2026-12-22, about $0.25, at the round 1 fix: one POST, one GET, status `completed`, 427 characters streamed and returned, 46,601 input and 975 output tokens. The round 2 reviewer asked for no further paid run.

@@ -3,6 +3,7 @@
 # Direct integration with Google's Interactions API for Deep Research
 # This bypasses LiteLLM since it doesn't support the Interactions API
 
+import queue
 import re
 import threading
 import time
@@ -11,7 +12,7 @@ from typing import Callable, Generator, Any
 
 import requests
 
-from .errors import _redact_keys, call_provider, provider_error, safe_iterator
+from .errors import _redact_keys, call_provider, provider_error
 from .gemini_direct import GEMINI_API_VERSION
 from .utils import resolve_secret
 
@@ -114,7 +115,6 @@ DEFAULT_AGENT = "deep-research-preview-04-2026"
 
 # Google renamed the stream events and the reply fields. Each tuple holds the
 # current name and the one before it, so a caller on either SDK is read correctly.
-_START_EVENTS = ("interaction.created", "interaction.start")
 _DELTA_EVENTS = ("step.delta", "content.delta")
 _COMPLETE_EVENTS = ("interaction.completed", "interaction.complete")
 _STEP_START_EVENTS = ("step.start", "content.start")
@@ -147,6 +147,8 @@ STREAM_POLL_INTERVAL = 10.0  # seconds between reconnection attempts (matches po
 RECONNECTS_BEFORE_STATUS_READ = 10  # after this many reconnects the stored task is read to see if it still runs
 _NEVER_SENT_STATUS = 599  # see _get_start_client
 FINAL_READ_TIMEOUT = 60.0  # seconds allowed for reading the stored interaction after a stream
+MAX_REQUEST_TIMEOUT = 3600.0  # longest request timeout handed to the SDK, whatever the caller's limit
+_WAIT_SLICE = 60.0  # longest single wait on a helper thread; waits repeat until the deadline
 
 # Transient errors that should trigger automatic reconnection
 RETRYABLE_ERRORS = [
@@ -186,7 +188,14 @@ def _check_api_key(config: dict | None = None) -> str:
 def _build_client(config: dict | None, http_options: dict) -> "genai.Client":
     _check_genai_available()
     api_key = _check_api_key(config)
-    return call_provider(lambda: genai.Client(api_key=api_key, http_options=http_options), DeepResearchError)
+    client = call_provider(lambda: genai.Client(api_key=api_key, http_options=http_options), DeepResearchError)
+    try:
+        # The SDK builds its interactions client on first use, which takes a second
+        # or two. Doing it here keeps that out of the caller's time limit.
+        client.interactions
+    except Exception:
+        pass  # the request itself will report what is wrong
+    return client
 
 
 def _get_client(config: dict | None = None) -> "genai.Client":
@@ -660,6 +669,8 @@ class _StreamStep:
     text: str = ""
     split: bool = False  # its text arrived over more than one connection
     closed: bool = False  # it ended on the connection it began on
+    before: str = ""  # the text it held when a replay started it again
+    delivered: str = ""  # its text if Google replays exactly what followed the last numbered event
 
 
 class _StreamRun:
@@ -675,6 +686,13 @@ class _StreamRun:
         self.stored = None  # (interaction, error) once the stored task was read after reconnects failed
         self.steps: dict[int, _StreamStep] = {}
         self._sent: dict[int, int] = {}  # characters of each step already given to the caller
+        self._numbered: dict[int, int] = {}  # length of each step's text at the last event that had an id
+
+    def reconnect(self):
+        """Count a new connection. Google replays what followed the last numbered event."""
+        self.connection += 1
+        for index, step in self.steps.items():
+            step.delivered = step.delivered[:self._numbered.get(index, 0)]
 
     def take(self, chunk):
         """Record one stream event and yield the (kind, content) pairs the caller sees."""
@@ -684,15 +702,19 @@ class _StreamRun:
         index = getattr(chunk, 'index', None)
         index = index if isinstance(index, int) else 0
 
-        if kind in _START_EVENTS:
-            # A resumed stream can replay the start. The caller hears of it once.
-            if self.interaction_id is None:
-                self.interaction_id = chunk.interaction.id
-                yield ("start", self.interaction_id)
+        if self.interaction_id is None:
+            # The start event names the task, and so do a status update and the
+            # closing event. The caller hears the id once, from whichever comes first.
+            named = getattr(getattr(chunk, 'interaction', None), 'id', None) or getattr(chunk, 'interaction_id', None)
+            if isinstance(named, str) and named:
+                self.interaction_id = named
+                yield ("start", named)
 
-        elif kind in _STEP_START_EVENTS:
+        if kind in _STEP_START_EVENTS:
             # A replayed step starts over, so its text replaces what was collected.
-            self.steps[index] = _StreamStep(getattr(getattr(chunk, 'step', None), 'type', None), self.connection)
+            replaced = self.steps.get(index)
+            self.steps[index] = _StreamStep(getattr(getattr(chunk, 'step', None), 'type', None), self.connection,
+                                            before=replaced.text if replaced else "")
 
         elif kind in _DELTA_EVENTS:
             delta = getattr(chunk, 'delta', None)
@@ -705,7 +727,9 @@ class _StreamRun:
                     step = self.steps[index] = _StreamStep(None, self.connection, split=self.connection > 0)
                 elif step.connection != self.connection:
                     step.split = True
-                step.text += text if isinstance(text, str) else ""
+                text = text if isinstance(text, str) else ""
+                step.text += text
+                step.delivered += text
                 sent = self._sent.get(index, 0)
                 if len(step.text) > sent:
                     self._sent[index] = len(step.text)
@@ -730,13 +754,22 @@ class _StreamRun:
             retryable = _is_retryable_error(str(getattr(chunk, 'error', "")))
             self.error = "retryable" if retryable else "permanent"
 
-    def report(self) -> tuple[str, bool]:
-        """The streamed final answer, and whether all of it arrived whole.
+        if getattr(chunk, 'event_id', None):
+            self._numbered = {index: len(step.delivered) for index, step in self.steps.items()}
 
-        The answer is picked by the rule in ``_report_text``. It is whole when
-        each of its steps began and ended on one connection. A step that a
-        reconnect cut in two can hold a gap or a repeat, so its text is not
-        returned as the report.
+    def report(self) -> tuple[str, bool, str]:
+        """The streamed final answer, whether it can be returned as the report, and what was delivered.
+
+        The answer is picked by the rule in ``_report_text``. It can be
+        returned only when the stream reached its closing event and each step
+        of the answer arrived whole: begun and ended on one connection, and
+        not shorter than or different from what a replay replaced. Before the
+        closing event nothing says the last output seen is the final one. A
+        step a reconnect cut in two can hold a gap or a repeat.
+
+        The third value is the answer as it reads if Google replays exactly
+        what followed the last numbered event. It is never returned as the
+        report. It shows when a saved copy stops partway through what arrived.
         """
         answer = []
         collecting = False
@@ -753,7 +786,9 @@ class _StreamRun:
             answer.append(step)
             collecting = collecting or bool(step.text)
         answer.reverse()
-        return "".join(step.text for step in answer), all(step.closed and not step.split for step in answer)
+        whole = self.closed and all(
+            step.closed and not step.split and step.text.startswith(step.before) for step in answer)
+        return "".join(step.text for step in answer), whole, "".join(step.delivered for step in answer)
 
 
 def _timeout_error(interaction_id, start_time: float, timeout: float) -> DeepResearchError:
@@ -764,6 +799,78 @@ def _timeout_error(interaction_id, start_time: float, timeout: float) -> DeepRes
     )
 
 
+class _BoundedStream:
+    """A provider stream that is never waited on past the deadline.
+
+    The call that opens the stream and every read of it run on a helper thread
+    and reach the caller through a queue. The SDK resends a failed request by
+    itself, with waits of its own, and a stream can go silent. A request
+    timeout bounds neither, and a check between events only runs when an event
+    arrives. An event that arrives after the deadline is not delivered.
+    """
+
+    def __init__(self, open_stream, deadline: float, open_code: str = "PROVIDER_ERROR"):
+        self.timed_out = False
+        self.error = None  # why the stream could not be opened or read, as a safe DeepResearchError
+        self._deadline = deadline
+        self._open_code = open_code
+        self._events = queue.Queue()
+        self._stream = None
+        self._abandoned = False
+        self._done = False
+        threading.Thread(target=self._pump, args=(open_stream,), daemon=True).start()
+
+    def _pump(self, open_stream):
+        if self._abandoned or time.time() >= self._deadline:
+            return  # the caller has left, so nothing is sent
+        try:
+            stream = open_stream()
+        except Exception as exc:
+            self._events.put(("error", provider_error(exc, DeepResearchError, code=self._open_code)))
+            return
+        self._stream = stream
+        try:
+            if stream is not None and not self._abandoned:
+                for chunk in stream:
+                    if self._abandoned:
+                        break
+                    self._events.put(("event", chunk))
+            self._events.put(("end", None))
+        except Exception as exc:
+            self._events.put(("error", provider_error(exc, DeepResearchError)))
+        finally:
+            _close_quietly(stream)
+
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        if not self._done:
+            item = None
+            while item is None:
+                remaining = self._deadline - time.time()
+                if remaining <= 0:
+                    break
+                try:
+                    item = self._events.get(timeout=min(remaining, _WAIT_SLICE))
+                except queue.Empty:
+                    pass
+            if item is None:
+                self.timed_out = True
+            elif item[0] == "event":
+                return item[1]
+            elif item[0] == "error":
+                self.error = item[1]
+            self._done = True
+        raise StopIteration
+
+    def close(self):
+        """Stop reading and release the connection, also when the caller leaves early."""
+        self._done = True
+        self._abandoned = True
+        _close_quietly(self._stream)
+
+
 def _research_events(start_client, client, query: str, config: DeepResearchConfig, run: _StreamRun,
                      start_time: float, timeout: float, reconnect_delay: float):
     """Start one research task and yield its progress until the stream stops.
@@ -771,21 +878,24 @@ def _research_events(start_client, client, query: str, config: DeepResearchConfi
     ``interactions.create`` runs once, on ``start_client``, and is never
     repeated: starting research is the paid step, and a start that failed
     halfway may still have created a task. Everything after it is a read on
-    ``client``. A broken stream is resumed by interaction id until the time
-    limit, for as long as Google reports the task as running. The function
-    returns when Google closes the stream, or when the stored task shows that
-    reconnecting is pointless; ``_finish_stream`` then builds the result.
+    ``client``. A broken stream is resumed by interaction id for as long as
+    Google reports the task as running. The function returns when Google
+    closes the stream, or when the stored task shows that reconnecting is
+    pointless; ``_finish_stream`` then builds the result.
 
-    Errors are raised after their ``except`` block ends, so no provider
-    exception rides along as ``__context__``.
+    ``timeout`` is a ceiling on all of it: opening a stream, the SDK's own
+    retries, every read and the wait between reconnects. Past it the function
+    raises TIMEOUT, whatever arrives later.
+
+    Errors are raised outside ``except`` blocks, so no provider exception
+    rides along as ``__context__``.
     """
     deadline = start_time + timeout
-    error = None
-    stream = None
-    try:
+
+    def start():
         # No request timeout here. If an SDK version resent a timed-out request,
         # a timeout on this call would start a second task.
-        stream = start_client.interactions.create(
+        return start_client.interactions.create(
             input=query,
             agent=config.agent,
             background=True,
@@ -796,33 +906,33 @@ def _research_events(start_client, client, query: str, config: DeepResearchConfi
             },
             tools=config.tools
         )
-    except Exception as exc:
-        error = provider_error(exc, DeepResearchError, code="STREAM_FAILED")
-    if error is not None:
-        raise error
 
+    def resume():
+        return client.interactions.get(
+            id=run.interaction_id,
+            stream=True,
+            last_event_id=run.last_event_id,
+            timeout=min(max(deadline - time.time(), 0.001), MAX_REQUEST_TIMEOUT)
+        )
+
+    if time.time() >= deadline:
+        # No time to wait for anything, so no paid task is started.
+        raise _timeout_error(None, start_time, timeout)
+    source = _BoundedStream(start, deadline, open_code="STREAM_FAILED")
     while True:
         run.error = None
-        error = None
-        timed_out = False
-        if stream is not None:
-            try:
-                for chunk in safe_iterator(stream, DeepResearchError):
-                    yield from run.take(chunk)
-                    if run.closed or run.error:
-                        break
-                    if time.time() > deadline:
-                        timed_out = True
-                        break
-            except DeepResearchError as exc:
-                error = exc
-            finally:
-                # Also runs when the caller stops reading, so no connection is left open.
-                _close_quietly(stream)
+        try:
+            for chunk in source:
+                yield from run.take(chunk)
+                if run.closed or run.error:
+                    break
+        finally:
+            # Also runs when the caller stops reading, so no connection is left open.
+            source.close()
 
         if run.closed:
             return
-        if timed_out:
+        if source.timed_out:
             raise _timeout_error(run.interaction_id, start_time, timeout)
         if run.error == "permanent" or (run.error and not run.interaction_id):
             raise DeepResearchError(
@@ -830,6 +940,7 @@ def _research_events(start_client, client, query: str, config: DeepResearchConfi
                 message="The provider reported a stream error.",
                 details={"interaction_id": run.interaction_id, "category": "provider_error"}
             )
+        error = source.error
         if error is not None and (
                 not run.interaction_id or error.details.get("category") in _PERMANENT_CATEGORIES):
             error.details["interaction_id"] = run.interaction_id
@@ -857,24 +968,14 @@ def _research_events(start_client, client, query: str, config: DeepResearchConfi
             if not keep_on:
                 return
             run.stored = None
-            if time.time() >= deadline:
-                raise _timeout_error(run.interaction_id, start_time, timeout)
 
         yield ("status", "reconnecting")
         time.sleep(max(0.0, min(reconnect_delay, deadline - time.time())))
-        run.connection += 1
-        stream = None
-        try:
-            stream = client.interactions.get(
-                id=run.interaction_id,
-                stream=True,
-                last_event_id=run.last_event_id,
-                timeout=max(deadline - time.time(), 0.001)
-            )
-        except Exception as exc:
-            error = provider_error(exc, DeepResearchError, details={"interaction_id": run.interaction_id})
-        if error is not None and error.details["category"] in _PERMANENT_CATEGORIES:
-            raise error
+        if time.time() >= deadline:
+            # The wait, the status read or the caller used the time that was left.
+            raise _timeout_error(run.interaction_id, start_time, timeout)
+        run.reconnect()
+        source = _BoundedStream(resume, deadline)
 
 
 def _close_quietly(stream):
@@ -916,48 +1017,81 @@ def _read_stored(client, interaction_id: str, deadline: float):
     return None, box.get("error", timed_out)
 
 
+def _fill_usage(usage, other):
+    """Fill the counts ``usage`` lacks from ``other``. A zero is a count, and the two are never added."""
+    if usage is None or other is None:
+        return usage or other
+    for name in ("prompt_tokens", "completion_tokens", "total_tokens",
+                 "prompt_cost", "completion_cost", "total_cost"):
+        if getattr(usage, name) is None:
+            setattr(usage, name, getattr(other, name))
+    if not usage.raw_usage:
+        usage.raw_usage = other.raw_usage
+    return usage
+
+
 def _finish_stream(client, run: _StreamRun, start_time: float, timeout: float) -> DeepResearchResult:
     """Build the result once the stream has stopped. It reads; it never starts research.
 
     The closing event carries the status and the token counts, and not always
-    the report, so the stored interaction is read once. What the stream
-    delivered is kept when that read fails or returns an older state.
+    the report, so the stored interaction is read once. A saved copy marked
+    completed can still be cut short, so the report is chosen like this:
+
+    - The stream closed and the answer arrived whole: the saved text or the
+      streamed text, whichever is longer.
+    - Otherwise the saved text, unless it stops partway through what the
+      stream delivered. Then neither can be trusted.
+    - A completed task with no report left after that is an error.
     """
     closing = run.closing
     status = getattr(closing, 'status', None)
-    if closing is not None and (status not in _REPORT_STATUSES or _extract_text(closing)):
+    if closing is not None and status not in _REPORT_STATUSES:
         return _build_result(closing, time.time() - start_time)
 
-    stored, failure = run.stored or _read_stored(client, run.interaction_id, start_time + timeout)
+    saved = closing if closing is not None and _extract_text(closing) else None
+    failure = None
+    if saved is None:
+        stored, failure = run.stored or _read_stored(client, run.interaction_id, start_time + timeout)
+        stored_status = getattr(stored, 'status', None)
+        if closing is not None:
+            # A stored copy in another state is older than the closing event.
+            saved = stored if stored_status == status else None
+        elif stored_status in _ENDED_WITHOUT_REPORT:
+            # The stream never closed and Google ended the task. Text streamed before that is not a report.
+            return _build_result(stored, time.time() - start_time)
+        elif stored_status in _REPORT_STATUSES:
+            saved, status = stored, stored_status
     failure_details = dict(failure.details) if failure is not None else {"category": "provider_error"}
-    failure_details["interaction_id"] = run.interaction_id
+    failure_details.update(interaction_id=run.interaction_id, status=status)
+    if saved is None and closing is None:
+        raise DeepResearchError(
+            code="STREAM_FAILED",
+            message="The research stream stopped before the task finished and could not be resumed.",
+            details={**failure_details, "status": stored_status}
+        )
 
-    if closing is None:
-        # The stream stopped without a closing event, so the stored state decides.
-        status = getattr(stored, 'status', None)
-        if status not in _REPORT_STATUSES + _ENDED_WITHOUT_REPORT:
-            raise DeepResearchError(
-                code="STREAM_FAILED",
-                message="The research stream stopped before the task finished and could not be resumed.",
-                details={**failure_details, "status": status}
-            )
-        closing = stored
-
-    confirmed = stored is not None and getattr(stored, 'status', None) == status
-    result = _build_result(stored if confirmed else closing)
+    result = _build_result(saved if saved is not None else closing)
     result.id = run.interaction_id or result.id
-    streamed, whole = run.report()
-    if not result.text and streamed and whole:
-        result.text = streamed
-    if result.usage is None:
-        result.usage = _extract_usage(closing)
-    if status == "completed" and not result.text and (streamed or not confirmed):
-        # Finished, but neither a stored report nor a whole streamed one is in hand.
+    if closing is not None and saved is not closing:
+        result.usage = _fill_usage(result.usage, _extract_usage(closing))
+    streamed, whole, delivered = run.report()
+    saved_text = result.text
+    if isinstance(saved_text, str) or not saved_text:
+        saved_text = saved_text if isinstance(saved_text, str) and saved_text.strip() else ""
+        if whole and len(streamed) > len(saved_text):
+            text = streamed
+        elif (not whole and status == "completed" and saved_text
+                and len(delivered) > len(saved_text) and delivered.startswith(saved_text)):
+            text = ""  # the saved copy stops partway through what the stream delivered
+        else:
+            text = saved_text
+        result.text = text if text.strip() else None
+    if not result.text and status == "completed":
         raise DeepResearchError(
             code="REPORT_UNAVAILABLE",
             message="The research finished but its report could not be read. "
                     "Read it with get_research_status() and the interaction id.",
-            details={**failure_details, "status": status}
+            details=failure_details
         )
     result.duration_seconds = time.time() - start_time
     return result

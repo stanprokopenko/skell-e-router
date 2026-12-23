@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+**Fixed:** Gemini Deep Research on google-genai 2.x and 3.x. The default agent is `deep-research-preview-04-2026`, and the router reads the reply and stream events Google sends today.
+
+**Changed:** a Deep Research call starts research exactly once. The router no longer retries the start, and it stops the google-genai SDK from resending it after a 408, 409, 429 or 5xx reply, so one call cannot start and bill several tasks. A start Google rejects now fails at once: `STREAM_FAILED` when streaming, `PROVIDER_ERROR` when polling, with the HTTP status in `details["status_code"]`.
+
+**What callers should do:** save the task id as soon as it arrives (`on_progress("start", id)`, or `details["interaction_id"]` on any error after that). After a timeout, a disconnect or an error with an id, read that task with `get_research_status(id)` instead of calling `ask_deep_research()` again. The task keeps running at Google and is billed either way, and a second call starts a second task. An error without an id does not prove nothing started.
+
+**Changed:** `timeout` on a streamed call is a ceiling on the whole wait, including reconnects, the SDK's own retries and the final read of the report. `stream_deep_research()` takes `timeout` (3600 seconds by default) and raises on a permanent error instead of reconnecting forever.
+
+**Changed:** the report text is every `model_output` step after the last `user_input`, with thought steps skipped, on every SDK version and both when polling and streaming. On google-genai 2.x a report with text before and after a thought now includes both parts.
+
+**Added:** error codes `REPORT_UNAVAILABLE` (the task finished but no complete report could be read) and `CALLBACK_ERROR` (your `on_progress` callback raised).
+
 ## 3.63.0 - 2026-12-21
 
 Add `claude-opus-5-6` and `claude-sonnet-5-6` (released 2026-12-21). Direct Anthropic SDK, 1M context, 128k max output, effort `low` through `max` with `medium` as Anthropic's default on both. Adaptive thinking is always on and cannot be turned off; Sonnet 5.6 rejects the `between_tools` setting Sonnet 5.5 accepts. No sampling parameters, thinking budgets or prefill; forced tool choices are coerced to `auto`. Opus 5.6 is $4/$20 per 1M tokens with $0.20 cache reads, Sonnet 5.6 $2/$10 with $0.10 cache reads, both unchanged from 5.5.

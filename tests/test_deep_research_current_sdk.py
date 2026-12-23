@@ -221,15 +221,20 @@ def unavailable():
 
 
 class Trickle(httpx.SyncByteStream):
-    """A stream body that sends one event every ``pause`` seconds."""
+    """A stream body that waits after each event: ``pause`` seconds, or one wait per event from a list."""
 
     def __init__(self, events, pause):
-        self.events, self.pause = events, pause
+        self.events = events
+        self.pauses = pause if isinstance(pause, list) else [pause] * len(events)
 
     def __iter__(self):
-        for event in self.events:
+        for event, pause in zip(self.events, self.pauses):
             yield f"event: {event['event_type']}\ndata: {json.dumps(event)}\n\n".encode()
-            time.sleep(self.pause)
+            time.sleep(pause)
+
+
+def trickle(events, pause):
+    return lambda: httpx.Response(200, stream=Trickle(events, pause), headers={"content-type": "text/event-stream"})
 
 
 def text_delta(index, text, **extra):
@@ -349,8 +354,7 @@ def test_the_final_read_counts_in_the_duration(google, entry):
 @BOTH
 def test_a_stream_that_outlasts_the_time_limit_is_stopped(google, entry):
     events = [EVENTS[0], EVENTS[2]] + [EVENTS[3]] * 40  # a thought every 0.1 s for 4 s, never a closing event
-    google.events = lambda: httpx.Response(
-        200, stream=Trickle(events, 0.1), headers={"content-type": "text/event-stream"})
+    google.events = trickle(events, 0.1)
     error = failed_stream(entry, timeout=0.5)
     assert (error.code, error.details["interaction_id"]) == ("TIMEOUT", ID)
     assert time.monotonic() - google.times[0] < 3
@@ -540,3 +544,206 @@ def test_a_report_cut_by_a_reconnect_needs_the_stored_copy(google, entry, stored
         error = failed_stream(entry)
         assert (error.code, error.details["interaction_id"]) == ("REPORT_UNAVAILABLE", ID)
     assert count(google, "start") == 1
+
+
+# Review round 2, 2026-12-22. Each test below failed on 22f0efb on google-genai
+# 2.23.0 and 3.12.0, except where it says it is a guard.
+
+def stored_report(text):
+    return {**FINISHED, "steps": FINISHED["steps"][:2] + [step("model_output", text)]}
+
+
+# Finding 1: a saved report replaced a longer streamed one, and no text counted as success.
+
+@BOTH
+def test_a_shorter_saved_report_does_not_replace_the_streamed_one(google, entry):
+    google.final = stored_report(REPORT[:25])
+    result, _ = run_stream(entry)
+    assert_full_report(result)
+
+
+@BOTH
+def test_a_longer_saved_report_is_returned(google, entry):
+    """Guard: the stored task stays the source when it holds more than the stream delivered."""
+    longer = REPORT + "\n**Sources:**\n1. nasa.gov\n"
+    google.final = stored_report(longer)
+    result, _ = run_stream(entry)
+    assert result.text == longer
+
+
+@BOTH
+def test_a_finished_task_with_no_report_anywhere_is_not_a_success(google, entry):
+    google.events = [EVENTS[0], COMPLETED]
+    google.final = {**STARTED, "status": "completed", "usage": USAGE}
+    error = failed_stream(entry)
+    assert (error.code, error.details["interaction_id"]) == ("REPORT_UNAVAILABLE", ID)
+
+
+@BOTH
+def test_token_counts_are_filled_field_by_field(google, entry):
+    google.final = {**FINISHED, "usage": {"total_tokens": 60000}}
+    result, _ = run_stream(entry)
+    assert (result.usage.prompt_tokens, result.usage.completion_tokens, result.usage.total_tokens) == (
+        47463, 993, 60000)
+
+
+@BOTH
+def test_a_failed_task_does_not_get_streamed_text_as_its_report(google, entry, monkeypatch):
+    monkeypatch.setattr(dr, "RECONNECTS_BEFORE_STATUS_READ", 1)
+    google.events = EVENTS[:7] + [{"event_type": "step.stop", "index": 1}]  # the report step ends, then the line drops
+    google.final = {**STARTED, "status": "failed"}
+    result, _ = run_stream(entry)
+    assert (result.status, result.text) == ("failed", None)
+
+
+@BOTH
+def test_the_task_id_is_taken_from_any_event_that_names_it(google, entry):
+    google.events = [EVENTS[1], PERMANENT_ERROR]  # a status update and no start event
+    error = failed_stream(entry, timeout=3)
+    assert (error.code, error.details["interaction_id"]) == ("STREAM_ERROR", ID)
+
+
+@BOTH
+def test_a_lone_closing_event_is_read_by_its_id(google, entry):
+    google.events = [COMPLETED]
+    result, events = run_stream(entry)
+    assert_full_report(result)
+    assert ("start", ID) in events
+    assert google.seen[-1].url.path.endswith(ID)
+
+
+HALF = len(REPORT) // 2
+
+
+@BOTH
+@pytest.mark.parametrize("saved", ["cut short", "nothing"])
+def test_a_report_cut_by_a_reconnect_is_not_returned_from_a_saved_copy_cut_short(google, entry, saved):
+    """All 138 characters arrive over two connections, and the saved copy holds the first 25."""
+    google.events = EVENTS[:6] + [text_delta(1, REPORT[:HALF], event_id="v1_bWlk")]
+    google.resumes = [[text_delta(1, REPORT[HALF:]), {"event_type": "step.stop", "index": 1}, COMPLETED]]
+    google.final = stored_report(REPORT[:25]) if saved == "cut short" else {**STARTED, "status": "completed"}
+    error = failed_stream(entry)
+    assert (error.code, error.details["interaction_id"]) == ("REPORT_UNAVAILABLE", ID)
+
+
+@BOTH
+@pytest.mark.parametrize("saved", ["ABC", "AB"])
+def test_a_replayed_piece_of_text_does_not_hide_a_saved_copy_cut_short(google, entry, saved):
+    """A arrives numbered, then B. The resume replays B and adds C, so the stream reads ABBC."""
+    google.events = EVENTS[:6] + [text_delta(1, "A", event_id="v1_QQ=="), text_delta(1, "B")]
+    google.resumes = [[text_delta(1, "B"), text_delta(1, "C"), {"event_type": "step.stop", "index": 1}, COMPLETED]]
+    google.final = stored_report(saved)
+    if saved == "ABC":
+        result, _ = run_stream(entry)
+        assert result.text == "ABC"
+    else:
+        assert failed_stream(entry).code == "REPORT_UNAVAILABLE"
+
+
+@BOTH
+def test_a_step_restarted_with_only_its_second_half_is_not_a_whole_report(google, entry):
+    google.events = EVENTS[:6] + [text_delta(1, REPORT[:HALF], event_id="v1_bWlk")]
+    google.resumes = [[EVENTS[5], text_delta(1, REPORT[HALF:]), {"event_type": "step.stop", "index": 1}, COMPLETED]]
+    google.final = STARTED
+    error = failed_stream(entry)
+    assert (error.code, error.details["interaction_id"]) == ("REPORT_UNAVAILABLE", ID)
+
+
+@BOTH
+@pytest.mark.parametrize("saved", ["no report", "the report"])
+def test_text_from_a_stream_that_never_closed_is_not_the_report(google, entry, saved, monkeypatch):
+    """The plan arrives whole, a thought starts and the line drops. The status read says completed."""
+    monkeypatch.setattr(dr, "RECONNECTS_BEFORE_STATUS_READ", 1)
+    google.events = EVENTS[:5] + [
+        {"event_type": "step.start", "index": 1, "step": {"type": "model_output"}}, text_delta(1, PLAN),
+        {"event_type": "step.stop", "index": 1}, {"event_type": "step.start", "index": 2, "step": {"type": "thought"}}]
+    if saved == "no report":
+        google.final = {**STARTED, "status": "completed", "usage": USAGE}
+        error = failed_stream(entry)
+        assert (error.code, error.details["interaction_id"]) == ("REPORT_UNAVAILABLE", ID)
+    else:
+        google.final = stored_report(REPORT[:25])
+        result, _ = run_stream(entry)
+        assert result.text == REPORT[:25]
+
+
+@BOTH
+def test_a_report_of_only_white_space_is_not_a_success(google, entry):
+    google.events = EVENTS[:6] + [text_delta(1, " \n"), {"event_type": "step.stop", "index": 1}, COMPLETED]
+    google.final = {**STARTED, "status": "completed", "usage": USAGE}
+    assert failed_stream(entry).code == "REPORT_UNAVAILABLE"
+
+
+# Finding 2: the time limit did not cover the SDK's own retries, the router's wait or a silent stream.
+
+def too_many_requests():
+    return httpx.Response(429, headers={"retry-after": "5"},
+                          json={"error": {"code": 429, "message": "slow down", "status": "RESOURCE_EXHAUSTED"}})
+
+
+def assert_timed_out_on_time(google, error, limit):
+    assert (error.code, error.details["interaction_id"]) == ("TIMEOUT", ID)
+    assert time.monotonic() - google.times[0] < limit + 1.0  # counted from the request that started the research
+
+
+@BOTH
+@pytest.mark.parametrize("reply", ["429 with Retry-After", "503 every time"])
+def test_a_resume_the_sdk_keeps_retrying_ends_at_the_time_limit(google, entry, reply):
+    google.events = [EVENTS[0]]
+    google.resumes = [too_many_requests, EVENTS[1:]] if reply == "429 with Retry-After" else [unavailable]
+    assert_timed_out_on_time(google, failed_stream(entry, timeout=1), 1)
+
+
+@BOTH
+def test_no_resume_is_sent_once_the_wait_has_used_the_time_limit(google, entry, monkeypatch):
+    monkeypatch.setattr(dr, "RECONNECT_DELAY", 30)
+    monkeypatch.setattr(dr, "STREAM_POLL_INTERVAL", 30)
+    google.events = [EVENTS[0]]
+    assert_timed_out_on_time(google, failed_stream(entry, timeout=0.5), 0.5)
+    time.sleep(1.5)  # a resume started on a helper thread would have arrived by now
+    assert count(google, "resume") == 0
+
+
+@BOTH
+def test_a_slow_status_read_ends_at_the_time_limit(google, entry, monkeypatch):
+    monkeypatch.setattr(dr, "RECONNECTS_BEFORE_STATUS_READ", 1)
+
+    def slow():
+        time.sleep(4)
+        return httpx.Response(200, json=STARTED)
+
+    google.events = [EVENTS[0], RETRYABLE_ERROR]
+    google.final = slow
+    assert_timed_out_on_time(google, failed_stream(entry, timeout=1), 1)
+
+
+@BOTH
+def test_a_time_limit_without_end_works(google, entry):
+    """The wait on the helper thread raised OverflowError for a limit of infinity, after the start was sent."""
+    google.events = EVENTS[:7]
+    google.resumes = [EVENTS[4:]]
+    result, _ = run_stream(entry, timeout=float("inf"))
+    assert_full_report(result)
+    assert count(google, "start") == 1
+
+
+@BOTH
+@pytest.mark.parametrize("silent", ["first stream", "resumed stream"])
+def test_a_stream_that_goes_silent_ends_at_the_time_limit(google, entry, silent):
+    """The rest of the stream, closing event included, arrives 4 seconds late and is not accepted."""
+    late = trickle(EVENTS, [4] + [0] * (len(EVENTS) - 1))
+    if silent == "first stream":
+        google.events = late
+    else:
+        google.events = [EVENTS[0]]
+        google.resumes = [late]
+    assert_timed_out_on_time(google, failed_stream(entry, timeout=1), 1)
+
+
+@BOTH
+def test_a_time_limit_of_zero_starts_no_research(google, entry):
+    with pytest.raises(DeepResearchError) as raised:
+        run_stream(entry, timeout=0)
+    assert raised.value.code == "TIMEOUT"
+    time.sleep(2.5)  # a start sent from a helper thread would have arrived by now
+    assert google.requests == []

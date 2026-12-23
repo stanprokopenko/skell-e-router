@@ -1077,17 +1077,29 @@ json_output = json.dumps(data, indent=2)
 
 The router automatically handles transient streaming errors (like `gateway_timeout`, `connection_reset`, `unavailable`). When these occur mid-research, it reconnects and continues from where it left off. This means your streaming code doesn't need special error handling for network interruptions.
 
-Every call starts research once. Starting is the paid step, so the router sends that request a single time, with the SDK's own automatic resend switched off for it: a broken stream is resumed by interaction id, and a failed start raises an error instead of trying again. After a reconnect the caller gets each piece of report text once.
+Every call starts research once. Starting is the paid step, so the router sends that request a single time, with the SDK's own automatic resend switched off for it: a broken stream is resumed by interaction id, and a failed start raises an error instead of trying again.
 
-Reconnecting stops when:
+`timeout` is a ceiling on the whole wait once the router is ready to start: opening the stream, every read of it, the SDK's own retries, the pauses between reconnects and the final read of the report. When it passes, the call raises `TIMEOUT`, and events that arrive later are not accepted. `stream_deep_research()` takes `timeout` too, 3600 seconds by default. The limit stops the wait, not the research: the task keeps running at Google.
 
-- the `timeout` passes (`TIMEOUT`). `stream_deep_research()` takes `timeout` too, 3600 seconds by default.
+Reconnecting also stops when:
+
 - Google rejects the resume, for example with 404 (`PROVIDER_ERROR` with `details["status_code"]`), or sends an error the router does not treat as transient (`STREAM_ERROR`).
 - the stored task shows there is nothing to wait for. After every 10 reconnects the router reads the stored task. It returns a finished task, keeps reconnecting while Google reports `in_progress` or the read fails for a passing reason, and raises `STREAM_FAILED` when Google rejects the read or reports any other state.
 
-The report comes from the task Google stores, read once after the stream closes and inside the same `timeout`. If that read fails or returns an older state, the router returns the report it streamed, with the status and token counts from the closing event. It does that only when the report arrived whole on one connection. Otherwise it raises `REPORT_UNAVAILABLE`.
+The report is read from the task Google stores, once, after the stream closes. The router compares it with the text it streamed and returns the longer of the two, so a stored copy that is cut short never replaces a report that arrived in full. Streamed text counts only when the report arrived whole on one connection. If the stored read fails or returns an older state, the status and token counts come from the stream's closing event. A task that finished with no usable report from either source raises `REPORT_UNAVAILABLE`.
 
 The report text is everything the model wrote after the question: each `model_output` step after the last `user_input`, with thought steps skipped. This is the rule google-genai 3.12 uses for `output_text`, and the router applies it on every SDK version, when polling and when streaming.
+
+Progress text can repeat after a reconnect. When a connection drops in the middle of the report, Google replays from the last event it numbered, and the callback or generator can get a piece of text twice. The `text` of the result does not repeat it.
+
+### Save the task id, and check before starting again
+
+A research task is billed once Google accepts it, and it keeps running whatever happens to the call that started it. Two rules follow.
+
+1. Save the id as soon as you have it. `on_progress("start", id)` and the generator's `("start", id)` deliver it first. Every error raised after that carries it in `details["interaction_id"]`.
+2. After a timeout, a disconnect, a failing callback or any error with an id, read that task with `get_research_status(id)`. Do not call `ask_deep_research()` again for the same question: that starts and bills a second task.
+
+An error without an id does not prove that nothing started. Google can accept the start and the reply can still be lost on the way back, for example on a 503 or a dropped connection. A clear rejection such as a 429 rate limit is safe to retry after a pause. For anything else, weigh the cost of a possible second task before starting again.
 
 ### Error Handling
 
@@ -1103,8 +1115,6 @@ The report text is everything the model wrote after the question: each `model_ou
 | `MISSING_API_KEY` | GEMINI_API_KEY not found (in `config`, env or 1Password) |
 | `MISSING_DEPENDENCY` | google-genai package not installed |
 
-**Note:** Once research has started, the error carries `details["interaction_id"]`. The task keeps running at Google and is billed either way, so read it with `get_research_status()` instead of asking again. Calling `ask_deep_research()` a second time starts and bills a new task.
-
 ```python
 from skell_e_router import ask_deep_research, get_research_status, DeepResearchError
 import time
@@ -1115,7 +1125,7 @@ def research(query, wait_seconds=600):
     except DeepResearchError as e:
         interaction_id = e.details.get("interaction_id")
         if not interaction_id:
-            raise  # research never started
+            raise  # no id to read. Google may still have started a task: see above before retrying
     # The task exists. Read it; do not start another.
     deadline = time.time() + wait_seconds
     while time.time() < deadline:
