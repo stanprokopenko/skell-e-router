@@ -198,7 +198,8 @@ def _responses_request(handler, model: str, messages: list[dict], options: dict)
         )
         # LiteLLM copies its parameters into the request. Sent on, base_model
         # would also pick the model LiteLLM prices and logs the call under.
-        request.pop("base_model", None)
+        for name in capability:
+            request.pop(name, None)
         return request
 
     request = build()
