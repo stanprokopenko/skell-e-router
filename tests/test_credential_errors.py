@@ -173,7 +173,7 @@ def test_litellm_openai_transport_logging(monkeypatch, credentials, capsys, capl
         pytest.fail("Synthetic NUL credential did not reach Authorization")
 
     monkeypatch.setattr(httpx.HTTPTransport, "handle_request", reject_local_request)
-    monkeypatch.setattr(utils, "resolve_model_alias", lambda _: make_model(name="openai/gpt-4o"))
+    monkeypatch.setattr(utils, "resolve_model_alias", lambda _: make_model(name="openai/gpt-5.6-luna"))
     monkeypatch.setattr(utils.time, "sleep", lambda _: None)
     monkeypatch.setattr(utils, "_retry_after_wait", lambda _: 0)
     capture_safe_failure(lambda: router.ask_ai(

@@ -12,6 +12,7 @@ import json
 
 import pytest
 
+from tests.helpers import CHAT_COMPLETIONS_MODEL
 from tests.test_audit_fixes import _DUMMY_KEYS, _LOOKUP_TOOL, _dump, captured_bodies  # noqa: F401
 
 anthropic = pytest.importorskip("anthropic")
@@ -309,8 +310,8 @@ class TestResponsesIncludeEncryptedReasoning:
         assert path.endswith("/chat/completions")
         assert "include" not in body
 
-    def test_gpt41_tools_chat_without_include(self, captured_bodies):
-        path, body = self._ask(captured_bodies, "gpt-4.1", tools=_LOOKUP_TOOL)
+    def test_non_reasoning_tools_chat_without_include(self, captured_bodies, chat_completions_model):
+        path, body = self._ask(captured_bodies, chat_completions_model, tools=_LOOKUP_TOOL)
         assert path.endswith("/chat/completions")
         assert "include" not in body
 
@@ -416,7 +417,7 @@ class TestLiteLLMCapture:
     def test_plain_chat_response_has_no_reasoning_state(self):
         import litellm
         out = self._build(litellm.ModelResponse(
-            model="gpt-4.1",
+            model="gpt-5.6-luna",
             choices=[{"index": 0, "finish_reason": "stop",
                       "message": {"role": "assistant", "content": "hi"}}]))
         assert out.reasoning_state is None
@@ -515,8 +516,8 @@ def test_raw_multiple_reasoning_items_survive_two_calls(captured_bodies, monkeyp
     assert replayed == [output[0], output[2]]
 
 
-@pytest.mark.parametrize("model", ["gpt-4.1", "claude-sonnet-4-6"])
-def test_chat_or_foreign_provider_does_not_capture_openai_shaped_state(monkeypatch, model):
+@pytest.mark.parametrize("model", [CHAT_COMPLETIONS_MODEL, "claude-sonnet-4-6"])
+def test_chat_or_foreign_provider_does_not_capture_openai_shaped_state(monkeypatch, chat_completions_model, model):
     from skell_e_router import utils
     from tests.helpers import make_litellm_response
     response = make_litellm_response()

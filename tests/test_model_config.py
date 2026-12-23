@@ -98,7 +98,7 @@ class TestModelConfig:
         "gpt-6.3-astra", "gpt-6.2-astra",
         "gpt-6.1-terra", "gpt-6.1-sol", "gpt-6-astra", "gpt-6-sol", "gpt-6-luna", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna",
         "gpt-5.5", "gpt-5.4-mini", "gpt-5.4-nano",
-        "gpt-5.3-codex", "gpt-5", "gpt-4o", "o3", "o1",
+        "gpt-5.3-codex", "gpt-5", "o3", "o1",
         "gemini-helium", "gemini-4-helium",
         "gemini-4-neon", "gemini-4-hydrogen", "gemini-4-carbon", "gemini-3.8-flash", "gemini-3.7-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite",
         "gemini-3.5-flash", "gemini-2.5-pro", "gemini-2.5-flash",
@@ -277,6 +277,13 @@ class TestModelConfig:
     ])
     def test_retired_aliases_are_gone(self, alias):
         assert alias not in MODEL_CONFIG
+
+    @pytest.mark.parametrize("alias", ["gpt-4.1", "gpt-4o", "openai/gpt-4.1", "openai/gpt-4o"])
+    def test_retired_gpt4_names_raise_invalid_model(self, alias):
+        from skell_e_router.utils import resolve_model_alias
+        with pytest.raises(RouterError) as exc:
+            resolve_model_alias(alias)
+        assert exc.value.code == "INVALID_MODEL"
 
     def test_nano_banana_has_modalities(self):
         model = MODEL_CONFIG["nano-banana-3"]

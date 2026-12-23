@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+**Removed:** `gpt-4.1` and `gpt-4o`, ahead of OpenAI shutting both down on 2027-01-14. The names, and `openai/gpt-4.1` and `openai/gpt-4o`, now raise the unknown-model error. OpenAI names `gpt-6-luna` as the replacement. It thinks at medium effort by default and its `max_tokens` cap includes thinking, so pass `reasoning_effort="none"` for one-shot calls that need no thinking.
+
 **Fixed:** audio sent to `gpt-6.3-astra` was refused with `INVALID_INPUT` "Audio input would not reach OpenAI as audio" on LiteLLM 1.106.0 and later whenever LiteLLM used the model list inside its package: with `LITELLM_LOCAL_MODEL_COST_MAP=True`, after a failed download of the current list, and on LiteLLM 1.114 in the first moments of a process. LiteLLM removes audio for a model its list does not mark audio capable, and the packaged list does not know `gpt-6.3-astra`. The router now passes the capability to LiteLLM for the one request and changes nothing in LiteLLM's model list. A model the registry says cannot take audio is still refused before anything is sent.
 
 ## 3.63.0 - 2026-12-21

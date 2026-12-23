@@ -454,7 +454,7 @@ response = ask_ai(
 
 # Multiple images (file + URL)
 response = ask_ai(
-    "gpt-4o",
+    "gpt-6.1-sol",
     "Compare these two images",
     images=["local.png", "https://example.com/remote.jpg"],
 )
