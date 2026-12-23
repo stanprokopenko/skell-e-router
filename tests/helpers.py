@@ -70,7 +70,7 @@ def make_chat_completions_model() -> AIModel:
 
 def make_litellm_response(
     content: str = "Hello world",
-    model: str = "openai/gpt-5",
+    model: str = "openai/gpt-5.6-sol",
     finish_reason: str = "stop",
     prompt_tokens: int = 10,
     completion_tokens: int = 20,

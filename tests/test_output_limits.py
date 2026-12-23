@@ -119,7 +119,7 @@ def test_model_without_max_completion_tokens_sends_max_tokens(captured_requests,
 
 REASONING_MODELS = {
     model.name: model for model in MODEL_CONFIG.values()
-    if model.provider == "openai" and model.name.startswith(("openai/gpt-5", "openai/gpt-6", "openai/o1", "openai/o3"))
+    if model.provider == "openai" and model.name.startswith(("openai/gpt-5", "openai/gpt-6"))
 }
 
 

@@ -274,7 +274,7 @@ class TestPrepareMessagesForLiteLLM:
             {"role": "tool", "tool_call_id": "call_1", "content": "42"},
         ]
         before = copy.deepcopy(messages)
-        utils.ask_ai("gpt-5", messages, config={"openai_api_key": "sk-test"})
+        utils.ask_ai("gpt-5.6-sol", messages, config={"openai_api_key": "sk-test"})
         dumped = json.dumps(sent["messages"])
         assert "reasoning_state" not in dumped and "reasoning_items" not in dumped
         assert "ENC" not in dumped

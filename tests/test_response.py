@@ -6,9 +6,9 @@ from skell_e_router.response import AIResponse, EmbeddingResponse, GeminiFileRef
 class TestAIResponseCreation:
 
     def test_minimal_creation(self):
-        r = AIResponse(content="hello", model="openai/gpt-5")
+        r = AIResponse(content="hello", model="openai/gpt-5.6-sol")
         assert r.content == "hello"
-        assert r.model == "openai/gpt-5"
+        assert r.model == "openai/gpt-5.6-sol"
 
     def test_defaults_are_none(self):
         r = AIResponse(content="", model="m")

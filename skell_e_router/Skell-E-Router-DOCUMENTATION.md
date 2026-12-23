@@ -27,7 +27,7 @@ Instead of (or in addition to) environment variables, you can pass keys directly
 from skell_e_router import ask_ai
 
 response = ask_ai(
-    "gpt-5",
+    "gpt-5.6-sol",
     "Explain quantum computing",
     config={"openai_api_key": "sk-..."},
 )
@@ -225,7 +225,7 @@ This protects provider failure diagnostics. It does not redact prompts or succes
 
 ## Output token limits
 
-For the registered first-party OpenAI reasoning models, pass `max_tokens=N` or `max_completion_tokens=N` to `ask_ai()`. This includes GPT-5, GPT-6 Astra, o1 and o3. The router accepts either name and forwards one `max_completion_tokens` value through LiteLLM. Astra's Responses API bridge serializes that value as `max_output_tokens`.
+For the registered first-party OpenAI reasoning models, pass `max_tokens=N` or `max_completion_tokens=N` to `ask_ai()`. This includes every registered GPT-5.x and GPT-6.x model. The router accepts either name and forwards one `max_completion_tokens` value through LiteLLM. Astra's Responses API bridge serializes that value as `max_output_tokens`.
 
 ```python
 response = ask_ai(

@@ -256,7 +256,7 @@ You can also pass keys directly so your code doesn't depend on environment varia
 
 ```python
 response = ask_ai(
-    "gpt-5",
+    "gpt-5.6-sol",
     "Explain quantum computing",
     config={"openai_api_key": "sk-..."},
 )
@@ -294,7 +294,7 @@ python scripts/test_litellm_versions.py --venv-dir <folder> --litellm 1.106.6 --
 python scripts/test_litellm_versions.py --venv-dir <folder> --also 1.115.0  # a LiteLLM you plan to move to
 ```
 
-Plain `pytest tests` covers only the versions installed. On LiteLLM 1.100.1 two streaming tests in `tests/test_output_limits.py` fail until the `o200k_base` tokenizer has been downloaded once: `python -c "import tiktoken; tiktoken.get_encoding('o200k_base')"`. The script does this itself.
+Plain `pytest tests` covers only the versions installed. On LiteLLM 1.100.1 two streaming tests in `tests/test_output_limits.py` fail until the `o200k_base` tokenizer has been downloaded once: `python -c "import litellm, tiktoken; tiktoken.get_encoding('o200k_base')"`. LiteLLM must be imported first, because it moves the tokenizer cache to its own folder. The script does this itself.
 
 Before a release:
 

@@ -795,12 +795,12 @@ class TestRetryAfterWait:
 class TestResolveModelAlias:
 
     def test_valid_alias(self):
-        model = resolve_model_alias("gpt-5")
-        assert model.name == "openai/gpt-5"
+        model = resolve_model_alias("gpt-5.6-sol")
+        assert model.name == "openai/gpt-5.6-sol"
 
     def test_full_name(self):
-        model = resolve_model_alias("openai/gpt-5")
-        assert model.name == "openai/gpt-5"
+        model = resolve_model_alias("openai/gpt-5.6-sol")
+        assert model.name == "openai/gpt-5.6-sol"
 
     def test_invalid_alias_raises(self):
         with pytest.raises(RouterError) as exc_info:
@@ -1226,7 +1226,7 @@ class TestBuildAIResponse:
     def test_builds_complete_response(self):
         mock_resp = make_litellm_response(
             content="test output",
-            model="openai/gpt-5",
+            model="openai/gpt-5.6-sol",
             prompt_tokens=50,
             completion_tokens=100,
             total_tokens=150,
@@ -1236,7 +1236,7 @@ class TestBuildAIResponse:
             result = _build_ai_response(mock_resp, request_duration_s=1.5, total_duration_s=2.0)
 
         assert result.content == "test output"
-        assert result.model == "openai/gpt-5"
+        assert result.model == "openai/gpt-5.6-sol"
         assert result.finish_reason == "stop"
         assert result.prompt_tokens == 50
         assert result.completion_tokens == 100
@@ -1449,7 +1449,7 @@ class TestAskAi:
         mock_litellm.drop_params = True
 
         with patch.dict(os.environ, {v: "x" for v in PROVIDER_ENV_KEY.values()}):
-            result = ask_ai("gpt-5", "Hi")
+            result = ask_ai("gpt-5.6-sol", "Hi")
 
         assert result == "output text"
         assert isinstance(result, str)
@@ -1461,10 +1461,10 @@ class TestAskAi:
         mock_litellm.drop_params = True
 
         with patch.dict(os.environ, {v: "x" for v in PROVIDER_ENV_KEY.values()}):
-            result = ask_ai("gpt-5", "Hi", rich_response=True)
+            result = ask_ai("gpt-5.6-sol", "Hi", rich_response=True)
 
         assert result.content == "rich output"
-        assert result.model == "openai/gpt-5"
+        assert result.model == "openai/gpt-5.6-sol"
 
     @patch("skell_e_router.utils.litellm")
     def test_passes_system_message(self, mock_litellm):
@@ -1472,7 +1472,7 @@ class TestAskAi:
         mock_litellm.drop_params = True
 
         with patch.dict(os.environ, {v: "x" for v in PROVIDER_ENV_KEY.values()}):
-            ask_ai("gpt-5", "Hi", system_message="Be concise")
+            ask_ai("gpt-5.6-sol", "Hi", system_message="Be concise")
 
         call_kwargs = mock_litellm.completion.call_args
         messages = call_kwargs.kwargs.get("messages") or call_kwargs[1].get("messages")
@@ -1485,7 +1485,7 @@ class TestAskAi:
         mock_litellm.drop_params = True
 
         with patch.dict(os.environ, {}, clear=True):
-            ask_ai("gpt-5", "Hi", config={"openai_api_key": FAKE_OPENAI_KEY})
+            ask_ai("gpt-5.6-sol", "Hi", config={"openai_api_key": FAKE_OPENAI_KEY})
 
         call_kwargs = mock_litellm.completion.call_args
         assert call_kwargs.kwargs.get("api_key") == FAKE_OPENAI_KEY
@@ -1498,7 +1498,7 @@ class TestAskAi:
     def test_missing_provider_key_raises(self):
         with patch.dict(os.environ, {}, clear=True):
             with pytest.raises(RouterError) as exc_info:
-                ask_ai("gpt-5", "Hi")
+                ask_ai("gpt-5.6-sol", "Hi")
             assert exc_info.value.code == "MISSING_ENV"
 
     @patch("skell_e_router.utils.litellm")
@@ -1508,7 +1508,7 @@ class TestAskAi:
         mock_litellm.drop_params = True
 
         with patch.dict(os.environ, {v: "x" for v in PROVIDER_ENV_KEY.values()}):
-            result = ask_ai("gpt-5", "Hi", verbosity="invalid_level")
+            result = ask_ai("gpt-5.6-sol", "Hi", verbosity="invalid_level")
 
         assert isinstance(result, str)
 
@@ -1519,7 +1519,7 @@ class TestAskAi:
 
         with patch.dict(os.environ, {v: "x" for v in PROVIDER_ENV_KEY.values()}):
             with pytest.raises(RouterError) as exc_info:
-                ask_ai("gpt-5", "Hi")
+                ask_ai("gpt-5.6-sol", "Hi")
             assert exc_info.value.code == "PROVIDER_ERROR"
             assert exc_info.value.details["category"] == "provider_error"
 
@@ -1530,7 +1530,7 @@ class TestAskAi:
 
         with patch.dict(os.environ, {}, clear=True):
             with pytest.raises(RouterError) as exc_info:
-                ask_ai("gpt-5", "Hi", config={"openai_api_key": FAKE_OPENAI_KEY})
+                ask_ai("gpt-5.6-sol", "Hi", config={"openai_api_key": FAKE_OPENAI_KEY})
             assert FAKE_OPENAI_KEY not in exc_info.value.message
             assert exc_info.value.message == "Provider request failed."
 
@@ -1545,7 +1545,7 @@ class TestAskAi:
             {"role": "user", "content": "follow-up"},
         ]
         with patch.dict(os.environ, {v: "x" for v in PROVIDER_ENV_KEY.values()}):
-            result = ask_ai("gpt-5", history)
+            result = ask_ai("gpt-5.6-sol", history)
         assert result == "reply"
 
     @patch("skell_e_router.utils.litellm")
@@ -1574,7 +1574,7 @@ class TestAskAi:
         mock_litellm.drop_params = True
 
         with patch.dict(os.environ, {v: "x" for v in PROVIDER_ENV_KEY.values()}):
-            result = ask_ai("gpt-5", "Generate an image", rich_response=True)
+            result = ask_ai("gpt-5.6-sol", "Generate an image", rich_response=True)
 
         assert result.images == img_data
 
@@ -1588,7 +1588,7 @@ class TestAskAi:
         mock_litellm.drop_params = True
 
         with patch.dict(os.environ, {v: "x" for v in PROVIDER_ENV_KEY.values()}):
-            result = ask_ai("gpt-5", "Generate an image")
+            result = ask_ai("gpt-5.6-sol", "Generate an image")
 
         assert isinstance(result, str)
         assert result == "Here is your image"
@@ -1602,7 +1602,7 @@ class TestAskAi:
         mock_litellm.drop_params = True
 
         with patch.dict(os.environ, {v: "x" for v in PROVIDER_ENV_KEY.values()}):
-            result = ask_ai("gpt-5", "Hi", stream=True)
+            result = ask_ai("gpt-5.6-sol", "Hi", stream=True)
 
         assert result == "streamed output"
         assert isinstance(result, str)
@@ -1620,7 +1620,7 @@ class TestAskAi:
         mock_litellm.drop_params = True
 
         with patch.dict(os.environ, {v: "x" for v in PROVIDER_ENV_KEY.values()}):
-            result = ask_ai("gpt-5", "Hi", stream=True, rich_response=True)
+            result = ask_ai("gpt-5.6-sol", "Hi", stream=True, rich_response=True)
 
         assert isinstance(result, AIResponse)
         assert result.content == "streamed rich"
@@ -1634,7 +1634,7 @@ class TestAskAi:
         mock_litellm.drop_params = True
 
         with patch.dict(os.environ, {v: "x" for v in PROVIDER_ENV_KEY.values()}):
-            result = ask_ai("gpt-5", "Hi")
+            result = ask_ai("gpt-5.6-sol", "Hi")
 
         assert result == "normal output"
         mock_litellm.stream_chunk_builder.assert_not_called()
@@ -2186,7 +2186,7 @@ class TestAskAiTimeout:
         mock_litellm.completion.return_value = make_litellm_response("ok")
         mock_litellm.drop_params = True
         with patch.dict(os.environ, self.ENV):
-            ask_ai("gpt-5", "hi", **ask_kwargs)
+            ask_ai("gpt-5.6-sol", "hi", **ask_kwargs)
         sent = mock_litellm.completion.call_args.kwargs
         if expected is None:
             assert "timeout" not in sent
@@ -2202,7 +2202,7 @@ class TestAskAiTimeout:
             ask_ai("gpt-6-luna", "hi", timeout=7)
         assert mock_responses.call_args.kwargs["timeout"] == 7
 
-    @pytest.mark.parametrize("alias", ["gemini-3.5-flash-lite", "claude-haiku-4-5", "gpt-5"])
+    @pytest.mark.parametrize("alias", ["gemini-3.5-flash-lite", "claude-haiku-4-5", "gpt-5.6-sol"])
     @pytest.mark.parametrize("bad", [0, -1, float("inf"), float("nan"), "5", True])
     @patch("skell_e_router.utils.litellm")
     def test_invalid_timeout_fails_before_any_request(self, mock_litellm, bad, alias):

@@ -21,7 +21,7 @@ class TestAIModelProviderProperties:
         assert m.is_anthropic is False
 
     def test_is_openai(self):
-        m = AIModel("openai/gpt-5", "openai", False, set())
+        m = AIModel("openai/gpt-5.6-sol", "openai", False, set())
         assert m.is_openai is True
         assert m.is_gemini is False
 
@@ -46,18 +46,6 @@ class TestAIModelProviderProperties:
         assert m.is_openrouter is True
         assert m.is_openai is False
 
-    def test_is_openai_o_series_true(self):
-        m = AIModel("openai/o3", "openai", True, set())
-        assert m.is_openai_o_series is True
-
-    def test_is_openai_o_series_false_for_gpt(self):
-        m = AIModel("openai/gpt-5", "openai", False, set())
-        assert m.is_openai_o_series is False
-
-    def test_is_openai_o_series_false_for_non_openai(self):
-        m = AIModel("anthropic/o3", "anthropic", False, set())
-        assert m.is_openai_o_series is False
-
 
 # ---------------------------------------------------------------------------
 # AIModel construction
@@ -67,13 +55,13 @@ class TestAIModelConstruction:
 
     def test_stores_all_fields(self):
         m = AIModel(
-            name="openai/gpt-5",
+            name="openai/gpt-5.6-sol",
             provider="openai",
             supports_thinking=True,
             supported_params={"stream", "temperature"},
             accepted_reasoning_efforts={"low", "medium", "high"},
         )
-        assert m.name == "openai/gpt-5"
+        assert m.name == "openai/gpt-5.6-sol"
         assert m.provider == "openai"
         assert m.supports_thinking is True
         assert "stream" in m.supported_params
@@ -98,7 +86,7 @@ class TestModelConfig:
         "gpt-6.3-astra", "gpt-6.2-astra",
         "gpt-6.1-terra", "gpt-6.1-sol", "gpt-6-astra", "gpt-6-sol", "gpt-6-luna", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna",
         "gpt-5.5", "gpt-5.4-mini", "gpt-5.4-nano",
-        "gpt-5.3-codex", "gpt-5", "o3", "o1",
+        "gpt-5.3-codex",
         "gemini-helium", "gemini-4-helium",
         "gemini-4-neon", "gemini-4-hydrogen", "gemini-4-carbon", "gemini-3.8-flash", "gemini-3.7-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite",
         "gemini-3.5-flash", "gemini-2.5-pro", "gemini-2.5-flash",
@@ -122,8 +110,8 @@ class TestModelConfig:
 
     def test_full_name_lookup(self):
         """Models should be accessible by their full LiteLLM name too."""
-        assert "openai/gpt-5" in MODEL_CONFIG
-        assert MODEL_CONFIG["openai/gpt-5"].name == "openai/gpt-5"
+        assert "openai/gpt-5.6-sol" in MODEL_CONFIG
+        assert MODEL_CONFIG["openai/gpt-5.6-sol"].name == "openai/gpt-5.6-sol"
 
     @pytest.mark.parametrize("old, successor", [
         ("gemini-2.5-pro", "gemini-3.8-flash"),
@@ -142,8 +130,8 @@ class TestModelConfig:
         assert MODEL_CONFIG["gemini-2.5-flash-lite"].name == "gemini/gemini-2.5-flash-lite"
 
     def test_alias_and_full_name_point_to_same_model(self):
-        alias_model = MODEL_CONFIG["gpt-5"]
-        full_name_model = MODEL_CONFIG["openai/gpt-5"]
+        alias_model = MODEL_CONFIG["gpt-5.6-sol"]
+        full_name_model = MODEL_CONFIG["openai/gpt-5.6-sol"]
         assert alias_model.name == full_name_model.name
         assert alias_model.provider == full_name_model.provider
 
@@ -278,11 +266,12 @@ class TestModelConfig:
     def test_retired_aliases_are_gone(self, alias):
         assert alias not in MODEL_CONFIG
 
-    @pytest.mark.parametrize("alias", ["gpt-4.1", "gpt-4o", "openai/gpt-4.1", "openai/gpt-4o"])
-    def test_retired_gpt4_names_raise_invalid_model(self, alias):
+    @pytest.mark.parametrize("prefix", ["", "openai/"])
+    @pytest.mark.parametrize("alias", ["gpt-4.1", "gpt-4o", "gpt-5", "gpt-5-mini", "gpt-5-nano", "o3", "o1"])
+    def test_retired_openai_names_raise_invalid_model(self, alias, prefix):
         from skell_e_router.utils import resolve_model_alias
         with pytest.raises(RouterError) as exc:
-            resolve_model_alias(alias)
+            resolve_model_alias(prefix + alias)
         assert exc.value.code == "INVALID_MODEL"
 
     def test_nano_banana_has_modalities(self):
@@ -442,7 +431,7 @@ class TestModelConfig:
         # per 1M tokens, from https://dev.meta.ai/docs/getting-started/pricing-rate-limits
         assert model.pricing == {"input": 1.25, "cached_input": 0.15, "output": 4.25}
         # api_base defaults to None for models LiteLLM knows natively
-        assert MODEL_CONFIG["gpt-5"].api_base is None
+        assert MODEL_CONFIG["gpt-5.6-sol"].api_base is None
 
     def test_kimi_k3_config(self):
         """Kimi K3 routes through LiteLLM's generic openai/ provider with a custom
@@ -503,7 +492,7 @@ class TestModelConfig:
         # Pinned to the first-party Z.AI endpoint (reference fp8), fallback allowed
         assert model.extra_body == {"provider": {"order": ["z-ai"], "allow_fallbacks": True}}
         # extra_body defaults to None for models without request-body defaults
-        assert MODEL_CONFIG["gpt-5"].extra_body is None
+        assert MODEL_CONFIG["gpt-5.6-sol"].extra_body is None
 
     def test_grok_4_6_config(self):
         """grok-4.6 has reasoning always on with configurable effort (low/medium/high/xhigh, default high)."""

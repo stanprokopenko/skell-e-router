@@ -229,7 +229,7 @@ def _make_litellm_response(content="Hello world"):
     response = MagicMock()
     response.choices = [choice]
     response.usage = usage
-    response.model = "openai/gpt-5"
+    response.model = "openai/gpt-5.6-sol"
     # Gemini-specific attributes
     response.vertex_ai_grounding_metadata = None
     response.vertex_ai_safety_results = None
@@ -244,7 +244,7 @@ class TestAskAiWithConfig:
         mock_litellm.drop_params = True
 
         config = {"openai_api_key": FAKE_OPENAI_KEY}
-        ask_ai("gpt-5", "Hi", config=config)
+        ask_ai("gpt-5.6-sol", "Hi", config=config)
 
         call_kwargs = mock_litellm.completion.call_args
         assert call_kwargs.kwargs.get("api_key") == FAKE_OPENAI_KEY
@@ -257,7 +257,7 @@ class TestAskAiWithConfig:
         env = {k: "v" for k in PROVIDER_ENV_KEY.values()}
         env["OPENAI_API_KEY"] = "sk-env"
         with patch.dict(os.environ, env, clear=False):
-            ask_ai("gpt-5", "Hi")
+            ask_ai("gpt-5.6-sol", "Hi")
 
         # LiteLLM gets the key from the router, never from its own env lookup.
         assert mock_litellm.completion.call_args.kwargs["api_key"] == "sk-env"
@@ -270,7 +270,7 @@ class TestAskAiWithConfig:
 
         with patch.dict(os.environ, {}, clear=True):
             result = ask_ai(
-                "gpt-5", "Hi",
+                "gpt-5.6-sol", "Hi",
                 config={"openai_api_key": FAKE_OPENAI_KEY},
             )
         assert result == "Hello world"
@@ -283,7 +283,7 @@ class TestAskAiWithConfig:
 
         with patch.dict(os.environ, {}, clear=True):
             resp = ask_ai(
-                "gpt-5", "Hi",
+                "gpt-5.6-sol", "Hi",
                 rich_response=True,
                 config={"openai_api_key": FAKE_OPENAI_KEY},
             )
@@ -299,7 +299,7 @@ class TestAskAiWithConfig:
         with patch.dict(os.environ, {}, clear=True):
             with pytest.raises(RouterError) as exc_info:
                 ask_ai(
-                    "gpt-5", "Hi",
+                    "gpt-5.6-sol", "Hi",
                     config={"openai_api_key": FAKE_OPENAI_KEY},
                 )
         # The key must NOT appear in the error message
@@ -311,7 +311,7 @@ class TestAskAiWithConfig:
         with patch.dict(os.environ, {}, clear=True):
             with pytest.raises(RouterError) as exc_info:
                 ask_ai(
-                    "gpt-5", "Hi",
+                    "gpt-5.6-sol", "Hi",
                     config={"gemini_api_key": "x"},
                 )
             assert exc_info.value.code == "MISSING_ENV"
@@ -324,7 +324,7 @@ class TestAskAiWithConfig:
 
         env = {k: "v" for k in PROVIDER_ENV_KEY.values()}
         with patch.dict(os.environ, env, clear=False):
-            result = ask_ai("gpt-5", "Hi")
+            result = ask_ai("gpt-5.6-sol", "Hi")
         assert result == "compat"
 
 

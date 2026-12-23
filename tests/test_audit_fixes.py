@@ -274,7 +274,7 @@ class TestGeminiThoughtSignature:
             {"role": "assistant", "content": None, "tool_calls": [_call("c1", sig=SIG_B64)]},
             {"role": "tool", "tool_call_id": "c1", "content": "noon"},
         ]
-        utils.ask_ai("gpt-5", messages, config={"openai_api_key": "sk-test"})
+        utils.ask_ai("gpt-5.6-sol", messages, config={"openai_api_key": "sk-test"})
         assert "thought_signature" not in json.dumps(sent["messages"])
         assert sent["messages"][1]["tool_calls"][0]["id"] == "c1"
         # The caller's transcript is not mutated.

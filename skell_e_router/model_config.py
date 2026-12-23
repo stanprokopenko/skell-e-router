@@ -49,10 +49,6 @@ class AIModel:
         return self.provider == "openai"
 
     @property
-    def is_openai_o_series(self) -> bool: # Specific check for "o" series like o1 and o3
-        return self.is_openai and self.name.startswith("openai/o")
-
-    @property
     def is_meta(self) -> bool:
         return self.provider == "meta"
 
@@ -250,43 +246,6 @@ MODEL_CONFIG = {
         supports_thinking=True,
         supported_params={"reasoning_effort", "stream", "tools", "tool_choice", "max_tokens", "max_completion_tokens"},
         accepted_reasoning_efforts={"minimal", "low", "medium", "high"}
-    ),
-    # gpt-5 / gpt-5-mini / gpt-5-nano / o3 are deprecated by OpenAI, shutdown 2026-12-11
-    # (replacements gpt-5.6-sol / gpt-5.6-terra / gpt-5.6-luna / gpt-5.6-sol). o1 shuts down 2026-10-23.
-    # https://developers.openai.com/api/docs/deprecations
-    "gpt-5": AIModel(
-        name="openai/gpt-5",
-        provider="openai",
-        supports_thinking=True,
-        supported_params={"reasoning_effort", "stream", "tools", "tool_choice", "max_tokens", "max_completion_tokens"},
-        accepted_reasoning_efforts={"minimal", "low", "medium", "high"}
-    ),
-    # TODO: add other params for gpt-5 such as verbosity, etc. (implement responses api)
-    "gpt-5-mini": AIModel(
-        name="openai/gpt-5-mini",
-        provider="openai",
-        supports_thinking=True,
-        supported_params={"reasoning_effort", "stream", "tools", "tool_choice", "max_tokens", "max_completion_tokens"},
-        accepted_reasoning_efforts={"minimal", "low", "medium", "high"}
-    ),
-    "gpt-5-nano": AIModel(
-        name="openai/gpt-5-nano",
-        provider="openai",
-        supports_thinking=True,
-        supported_params={"reasoning_effort", "stream", "tools", "tool_choice", "max_tokens", "max_completion_tokens"},
-        accepted_reasoning_efforts={"minimal", "low", "medium", "high"}
-    ),
-    "o3": AIModel(
-        name="openai/o3",
-        provider="openai",
-        supports_thinking=True,
-        supported_params={"reasoning_effort", "max_tokens", "stream", "tools", "tool_choice", "max_completion_tokens"}
-    ),
-    "o1": AIModel(
-        name="openai/o1",
-        provider="openai",
-        supports_thinking=True,
-        supported_params={"reasoning_effort", "max_tokens", "stream", "tools", "tool_choice", "max_completion_tokens"}
     ),
 
     # OpenAI open-weight models served by Groq: provider is groq so the router checks GROQ_API_KEY.

@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+**Removed:** `o1`, `o3`, `gpt-5`, `gpt-5-mini` and `gpt-5-nano`. OpenAI has shut all five down and answers every call to them with 404. The names, with or without `openai/`, now raise the unknown-model error. OpenAI's replacements are `gpt-5.6-sol` for `o1`, `o3` and `gpt-5`, `gpt-5.6-terra` for `gpt-5-mini`, and `gpt-5.6-luna` for `gpt-5-nano`. These accept `reasoning_effort` `none` to `xhigh` but not `minimal`, which the `gpt-5` models took. `AIModel.is_openai_o_series` is gone too, since no registered model matched it and no project used it.
+
 ## 3.64.0 - 2026-12-22
 
 This is the first release from `main` since 3.63.0. It includes everything listed under 3.63.1, which only went out inside Solar Sailer's `3.63.1+solar1` to `+solar3` wheels. Those wheels have none of the changes in this section.

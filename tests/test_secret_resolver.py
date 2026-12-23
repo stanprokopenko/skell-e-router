@@ -826,7 +826,7 @@ class TestCallSites:
             litellm.completion.return_value = MagicMock()
             litellm.completion.return_value.choices[0].message.content = "ok"
             litellm.completion.return_value.choices[0].finish_reason = "stop"
-            ask_ai("gpt-5", "Hi")
+            ask_ai("gpt-5.6-sol", "Hi")
         assert litellm.completion.call_args.kwargs["api_key"] == "vault-OPENAI_API_KEY"
 
     def test_ask_ai_hands_the_gemini_sdk_the_key(self, vault):
