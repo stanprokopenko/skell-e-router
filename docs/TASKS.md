@@ -32,7 +32,7 @@
 - [x] Fixed on `main`, unreleased: every OpenAI Responses call raised `TypeError` on LiteLLM 1.106.0 and later, reported as `PROVIDER_ERROR` "Provider request failed" before any request left. Router 3.59.0 overrode LiteLLM's private `_convert_content_to_responses_format` as `(self, content, role)`; LiteLLM 1.106.0 passes it `drop_params` and later releases add `target_trims_breakpoints`. The override now takes `*args, **kwargs` and passes both on. skell-e-web production (LiteLLM 1.106.6) failed every support draft from 2026-12-18. Tests: `tests/test_responses_litellm_compat.py`.
 - [x] Same change: a malformed content part is refused as `INVALID_INPUT` before LiteLLM reads the messages. LiteLLM 1.114 reads every part first and raised `TypeError` on one, reported as `PROVIDER_ERROR`.
 - [x] `python scripts/test_litellm_versions.py --venv-dir <dir>` runs the suite on every supported version. Every other pytest run ends with a line saying which versions it covered. 1,996 tests pass on 1.100.1, 1.106.6 and 1.114.2.
-- [x] GitHub runs the suite on every push and pull request, for each LiteLLM and google-genai in `[tool.skell-e-router.tested-versions]` ([how it works](../README.md#testing-and-releasing)).
+- [x] GitHub runs the suite on every push and pull request, for each LiteLLM and google-genai in `[tool.skell-e-router.tested-versions]`, on both of LiteLLM's model lists ([how it works](../README.md#testing-and-releasing)).
 
 ## Claude Opus 5.6 and Sonnet 5.6, 2026-12-21
 

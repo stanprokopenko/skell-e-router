@@ -12,6 +12,13 @@ google-genai. The script stops if the list misses the minimum LiteLLM in
 pyproject.toml, or the pin in skell-e-web's backend/requirements.txt when that
 checkout is next to this repo.
 
+Each combination runs twice, once per model list LiteLLM can be on. LiteLLM reads
+the list at import: "remote" is the current one it downloads, "local" is the
+copy inside the package, used when LITELLM_LOCAL_MODEL_COST_MAP=True (Solar
+Sailer sets it) or the download fails. The local copy does not know models
+released after that LiteLLM, and LiteLLM drops what its list says a model
+cannot take. A run that lands on the other list than the one asked for stops.
+
 Usage, from the repo root or a worktree:
   python scripts/test_litellm_versions.py --venv-dir D:\\agent-builds\\skell-e-router\\<task>-<date>
   python scripts/test_litellm_versions.py --venv-dir <dir> --also 1.115.0 -- -k responses
@@ -36,6 +43,8 @@ from typing import NamedTuple
 REPO = Path(__file__).resolve().parent.parent
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 TEST_TOOLS = ("pytest", "pytest-asyncio", "orjson")  # orjson: skell-e-web installs it beside LiteLLM
+# LiteLLM's name for each model list -> the LITELLM_LOCAL_MODEL_COST_MAP value that selects it.
+MODEL_LISTS = {"remote": "False", "local": "True"}
 
 
 class Combination(NamedTuple):
@@ -154,15 +163,18 @@ def main(argv=None) -> int:
 
     results = {}
     for combination in combinations:
-        print(f"\n=== {combination} ===", flush=True)
         python = environment(args.venv_dir, combination)
-        results[combination] = show(
-            [python, "-m", "pytest", "-q", "-rfEs", "-p", "no:cacheprovider", "tests", *args.pytest_args],
-            cwd=REPO, env={**os.environ, "SKELL_E_ROUTER_LITELLM_VERSIONS_RUN": "1"})
+        for model_list, local_only in MODEL_LISTS.items():
+            print(f"\n=== {combination}, {model_list} model list ===", flush=True)
+            results[combination, model_list] = show(
+                [python, "-m", "pytest", "-q", "-rfEs", "-p", "no:cacheprovider", "tests", *args.pytest_args],
+                cwd=REPO, env={**os.environ, "SKELL_E_ROUTER_LITELLM_VERSIONS_RUN": "1",
+                               "LITELLM_LOCAL_MODEL_COST_MAP": local_only,
+                               "SKELL_E_ROUTER_EXPECT_MODEL_LIST": model_list})
 
     print("\n=== Result ===")
-    for combination, code in results.items():
-        print(f"{combination}: {'passed' if code == 0 else f'FAILED, pytest exit code {code}'}")
+    for (combination, model_list), code in results.items():
+        print(f"{combination}, {model_list} model list: {'passed' if code == 0 else f'FAILED, pytest exit code {code}'}")
     if args.litellm or args.google_genai:
         print("This run was limited by --litellm or --google-genai. It does not cover the whole list.")
     return 0 if all(code == 0 for code in results.values()) else 1

@@ -53,13 +53,13 @@ def pytest_sessionstart(session):
 
 
 def pytest_terminal_summary(terminalreporter):
-    """One LiteLLM version on one model list is not what ships. Say so after every run."""
+    """One pair of versions on one model list is not what ships. Say so after every run."""
     if os.environ.get("SKELL_E_ROUTER_LITELLM_VERSIONS_RUN"):
         return
     terminalreporter.write_line(
-        f"This run covers LiteLLM {version('litellm')} on its {_litellm_model_list()} model list only. "
-        "Before merging, run python scripts/test_litellm_versions.py: it also tests the version "
-        "skell-e-web ships, each on both model lists.")
+        f"This run covers LiteLLM {version('litellm')} on its {_litellm_model_list()} model list with "
+        f"google-genai {version('google-genai')} only. GitHub runs every supported version on both model "
+        "lists on each push. To do it here, run python scripts/test_litellm_versions.py.")
 
 
 @pytest.fixture(autouse=True)
