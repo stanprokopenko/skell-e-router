@@ -16,6 +16,7 @@ bug on either list. `scripts/test_litellm_versions.py` also runs the whole
 suite on the packaged list.
 """
 
+import contextlib
 import copy
 import functools
 import json
@@ -91,12 +92,71 @@ def _restore_table(saved: dict) -> None:
     litellm.utils._invalidate_model_cost_lowercase_map()
 
 
+# A deployment a host application registers while a request runs.
+DEPLOYMENT = {"litellm_provider": "azure", "mode": "responses",
+              "input_cost_per_token": 5e-06, "output_cost_per_token": 9e-06}
+
+# A name holding one of these belongs to a test: the test model, or a deployment a test registers.
+TEST_NAMES = (AUDIO_MODEL, "review-invoice")
+
+
+def _name_collections() -> dict:
+    """LiteLLM's module-level lists and sets, by where they live. `litellm.register_model`
+    adds the model's name to several of them besides writing its row."""
+    found = {}
+    for attribute, value in list(vars(litellm).items()):
+        if attribute == "model_cost":
+            continue
+        if isinstance(value, (list, set)):
+            found[attribute] = value
+        elif isinstance(value, dict):
+            found.update({f"{attribute}[{key!r}]": names for key, names in list(value.items())
+                          if isinstance(names, (list, set))})
+    return found
+
+
+def _test_names_in(names) -> list:
+    return sorted(name for name in list(names)
+                  if isinstance(name, str) and any(mark in name.lower() for mark in TEST_NAMES))
+
+
+@contextlib.contextmanager
+def _litellm_list_put_back():
+    """Whatever a test does to LiteLLM's rows, and the names it registers, are gone afterwards."""
+    rows = _table()
+    names = {where: set(_test_names_in(collection)) for where, collection in _name_collections().items()}
+    try:
+        yield
+    finally:
+        _restore_table(rows)
+        for where, collection in _name_collections().items():
+            for name in set(_test_names_in(collection)) - names.get(where, set()):
+                while name in collection:
+                    collection.remove(name)
+
+
 @pytest.fixture
 def litellm_entries():
-    """Set LiteLLM's rows for the test models; the suite's own list comes back afterwards."""
-    saved = _table()
-    yield _set_litellm_entries
-    _restore_table(saved)
+    """Set LiteLLM's rows for the test models; the suite's own list and names come back afterwards."""
+    with _litellm_list_put_back():
+        yield _set_litellm_entries
+
+
+def test_a_deployment_a_test_registers_is_gone_from_litellm_afterwards():
+    """Regression: the fixture put the rows back and left the registered names in LiteLLM's
+    lists of each provider's models, so a test could change what a later one found."""
+    before = _names_litellm_keeps()
+
+    with _litellm_list_put_back():
+        litellm.register_model({"azure/review-invoice-v1": dict(DEPLOYMENT), AUDIO_MODEL: copy.deepcopy(AZURE)},
+                               persist_across_reloads=False)
+        # Which lists a registration adds the name to differs by LiteLLM version and provider.
+        openai_names = litellm.open_ai_chat_completion_models
+        (openai_names.add if isinstance(openai_names, set) else openai_names.append)("review-invoice-v2")
+        assert _names_litellm_keeps() != before
+
+    assert _names_litellm_keeps() == before
+    assert "azure/review-invoice-v1" not in litellm.model_cost
 
 
 @pytest.fixture
@@ -166,23 +226,11 @@ def _around_conversion(monkeypatch, number, before=None, after=None):
 
 
 def _names_litellm_keeps() -> dict:
-    """Where LiteLLM's lists and sets of model names, outside its model list, mention the test model.
-
-    `litellm.register_model` adds a name to these besides writing the row.
-    """
-    def mentions(names):
-        return sorted(name for name in list(names) if isinstance(name, str) and AUDIO_MODEL in name.lower())
-
-    found = {"replayed over a reloaded list": mentions(getattr(litellm.utils, "_runtime_registered_model_cost", ()))}
-    for attribute, value in list(vars(litellm).items()):
-        if attribute == "model_cost":
-            continue
-        if isinstance(value, (list, set, frozenset, dict)):
-            found[attribute] = mentions(value)
-        if isinstance(value, dict):
-            for key, names in list(value.items()):
-                if isinstance(names, (list, set, frozenset)):
-                    found[f"{attribute}[{key!r}]"] = mentions(names)
+    """Where LiteLLM's lists and sets of model names, outside its model list, hold a test's name."""
+    found = {"replayed over a reloaded list": _test_names_in(getattr(litellm.utils, "_runtime_registered_model_cost", ()))}
+    found.update({where: _test_names_in(names) for where, names in _name_collections().items()})
+    found.update({f"keys of {attribute}": _test_names_in(value) for attribute, value in list(vars(litellm).items())
+                  if isinstance(value, dict) and attribute != "model_cost"})
     return {where: names for where, names in found.items() if names}
 
 
@@ -493,10 +541,6 @@ def test_a_conversion_that_raises_leaves_litellm_as_it_was(
 # ---------------------------------------------------------------------------
 # 4. Other threads write LiteLLM's list while a request is built
 # ---------------------------------------------------------------------------
-
-DEPLOYMENT = {"litellm_provider": "azure", "mode": "responses",
-              "input_cost_per_token": 5e-06, "output_cost_per_token": 9e-06}
-
 
 def _another_thread_registers_at_every_step(monkeypatch) -> dict:
     """Each time the request converts, asks LiteLLM about audio or registers a
