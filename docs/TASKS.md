@@ -191,6 +191,7 @@
 ## Retired-model sweep follow-ups (from 2026-09-25 audit)
 
 - [x] **Delete the ten deprecated aliases** — done 2026-09-25 (v3.34.0) on Stan's call; the six xAI grok ids and four Nemotron ids are removed outright, and skell-e-web is being repointed in parallel (super-fast default becomes gpt-6-luna).
+- [ ] **Overdue: remove `o1`, `o3`, `gpt-5`, `gpt-5-mini` and `gpt-5-nano`.** OpenAI's model list no longer returned any of the five on 2026-12-22, and the router still registers them. Repoint callers first; the next two entries name the replacements.
 - [ ] **Before 2026-10-23: drop `o1`** — OpenAI shuts it down that day; replacement gpt-5.6-sol. skell-e-web's picker and skell-e-scripter's model list still offer it.
 - [ ] **Before 2026-12-11: drop `gpt-5`, `gpt-5-mini`, `gpt-5-nano`, `o3`** — OpenAI shutdown date; replacements gpt-5.6-sol / terra / luna / sol. `gpt-5` is the default model in most router tests (tests/helpers.py and test_utils.py), so swap the test default first. skell-e-web, benchmark config.yaml and skell-e-web's filter_tickets_llm.py use them.
 - [ ] 2026-12-22: OpenAI shuts down `gpt-5.4-nano` and `gpt-5.3-codex` on 2027-04-01 (named replacements `gpt-6-luna` and `gpt-6.2-sol`). They are registered at `skell_e_router/model_config.py:233` and `skell_e_router/model_config.py:240`. Remove them before that date.
