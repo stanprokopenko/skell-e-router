@@ -25,7 +25,7 @@ LiteLLM 1.106.6 and 1.114.2 keep the audio when either the model or `litellm_par
 | 4 MEDIUM, `:247` and `:180-194`: the name stayed in provider listings after a refused request | No registration, so no name is added | `test_a_refused_request_leaves_litellm_as_it_was` compares `_shared_state()`, which holds the rows and every module-level list, set and dict of names in `litellm` that mentions the model, plus the names LiteLLM replays over a reloaded list |
 | 5 LOW, `tests/conftest.py:38-46`: the wait accepted a remote list with the download thread alive at the deadline | `pytest_sessionstart` exits when the thread is still alive after the wait | `test_a_remote_list_run_does_not_start_while_litellm_still_installs_the_list` runs the real hook with a controlled clock and thread list |
 
-Almost every test in the audio file also asserts that `litellm.register_model` was never called.
+Twelve assertions across the audio file also check that `litellm.register_model` was never called.
 
 ## Evidence
 
