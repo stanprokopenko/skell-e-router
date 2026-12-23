@@ -7,7 +7,6 @@ was billed as ~517,000 text tokens. Every test here runs offline.
 
 import base64
 import os
-from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
@@ -43,11 +42,8 @@ def chat_audio(data=B64, fmt="wav"):
 
 def transform(content):
     """Run the router's handler the same way complete_openai_responses does."""
-    request = _ResponsesHandler().transform_request(
-        model="openai/gpt-6.3-astra", messages=[{"role": "user", "content": content}],
-        optional_params={}, litellm_params={"custom_llm_provider": "openai"},
-        headers={}, litellm_logging_obj=SimpleNamespace(),
-    )
+    request = openai_responses._responses_request(
+        _ResponsesHandler(), "openai/gpt-6.3-astra", [{"role": "user", "content": content}], {})
     return request["input"]
 
 
@@ -359,7 +355,8 @@ def test_pre_send_error_reaches_caller_unwrapped_and_unretried(bypassed_handler,
     err = assert_raises_code("INVALID_INPUT", ask_ai, AUDIO_MODEL, "hi", audio=[WAV_URI], config=_DUMMY_KEYS)
     assert "Nothing was sent" in err.message
     assert captured_bodies == []
-    assert bypassed_handler.count("user") == 1  # one conversion, no retry
+    # The conversion and the one rebuild with the audio capability passed for the call. The call is not retried.
+    assert bypassed_handler.count("user") == 2
 
 
 def test_pre_send_check_catches_wrong_clip_with_same_count(monkeypatch, captured_bodies):

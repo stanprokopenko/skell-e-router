@@ -10,6 +10,7 @@ from litellm.completion_extras.litellm_responses_transformation.transformation i
 )
 from litellm.responses.utils import ResponseAPILoggingUtils
 
+from .model_config import MODEL_CONFIG
 from .utils import RouterError, audio_parts, _AUDIO_MIME_TO_FORMAT
 
 
@@ -153,6 +154,74 @@ class _ResponsesHandler(LiteLLMResponsesTransformationHandler):
         return result
 
 
+def _litellm_audio_model() -> str | None:
+    """An OpenAI model that LiteLLM's own model list marks audio capable, if it has one."""
+    names = sorted(name for name, row in list(litellm.model_cost.items())
+                   if isinstance(name, str) and isinstance(row, dict)
+                   and row.get("litellm_provider") == "openai" and row.get("supports_audio_input") is True)
+    for name in names:
+        try:
+            if litellm.supports_audio_input(model=name, custom_llm_provider="openai"):
+                return name
+        except Exception:
+            continue
+    return None
+
+
+def _responses_request(handler, model: str, messages: list[dict], options: dict) -> dict:
+    """LiteLLM's Responses request for chat messages, with every audio part still audio.
+
+    LiteLLM 1.106.0 and later removes audio from a Responses request unless
+    its model list marks the model audio capable. The list inside the package
+    trails new models. LiteLLM is on it when ``LITELLM_LOCAL_MODEL_COST_MAP``
+    is set, when the download of the current list fails, and on 1.114 until
+    that download lands. The registry decides which models take audio.
+
+    LiteLLM's list is shared by every provider and thread in the process, so
+    it is only read here. LiteLLM also keeps the audio when the ``base_model``
+    of the one call is audio capable. A request that lost its audio is
+    converted once more with ``base_model`` naming an OpenAI audio model the
+    list already has. That name stays out of the request that is sent.
+    """
+    given = audio_parts(messages)
+
+    def audio_unchanged(request: dict) -> bool:
+        sent = audio_parts(request.get("input"))
+        return len(sent) == len(given) and all(
+            responses_audio_part(source) == actual for source, actual in zip(given, sent))
+
+    def build(**capability) -> dict:
+        request = handler.transform_request(
+            model=model, messages=messages, optional_params=deepcopy(options),
+            litellm_params={"custom_llm_provider": "openai", **capability},
+            headers={}, litellm_logging_obj=SimpleNamespace(),
+        )
+        # LiteLLM copies its parameters into the request. Sent on, base_model
+        # would also pick the model LiteLLM prices and logs the call under.
+        for name in capability:
+            request.pop(name, None)
+        return request
+
+    request = build()
+    if not audio_unchanged(request):
+        ai_model = MODEL_CONFIG.get(f"openai/{model.rpartition('/')[2]}")
+        if ai_model is not None and ai_model.is_openai and ai_model.supports_audio_input:
+            audio_model = _litellm_audio_model()
+            if audio_model is not None:
+                request = build(base_model=audio_model)
+    # Audio must leave as audio. If a LiteLLM change ever bypasses the handler
+    # or drops the clip another way, it could go out as text at hundreds of
+    # thousands of tokens, or not at all.
+    if not audio_unchanged(request):
+        raise RouterError(
+            code="INVALID_INPUT",
+            message="Audio input would not reach OpenAI as audio. Nothing was sent.",
+            details={"audio_parts": len(given),
+                     "audio_parts_in_request": len(audio_parts(request.get("input")))},
+        )
+    return request
+
+
 def complete_openai_responses(model, messages, **kwargs):
     """Return a normal ModelResponse with an explicit, lossless reasoning list.
 
@@ -181,22 +250,7 @@ def complete_openai_responses(model, messages, **kwargs):
             raise RouterError(code="INVALID_INPUT", message="Message content must be text or a list of parts.")
         for item in content if isinstance(content, list) else ():
             _check_part_shape(item)
-    given = audio_parts(messages)
-    request = handler.transform_request(
-        model=model.replace("/responses/", "/", 1), messages=messages,
-        optional_params=options, litellm_params={"custom_llm_provider": "openai"},
-        headers={}, litellm_logging_obj=SimpleNamespace(),
-    )
-    # Audio must leave as audio. If a LiteLLM change ever bypasses the handler
-    # above, the clip would go out as text at hundreds of thousands of tokens.
-    sent = audio_parts(request.get("input"))
-    if len(sent) != len(given) or any(
-            responses_audio_part(source) != actual for source, actual in zip(given, sent)):
-        raise RouterError(
-            code="INVALID_INPUT",
-            message="Audio input would not reach OpenAI as audio. Nothing was sent.",
-            details={"audio_parts": len(given), "audio_parts_in_request": len(sent)},
-        )
+    request = _responses_request(handler, model.replace("/responses/", "/", 1), messages, options)
     # The real Responses call creates its own logger and receives the caller's
     # transport objects without copying them.
     request.pop("litellm_logging_obj", None)
