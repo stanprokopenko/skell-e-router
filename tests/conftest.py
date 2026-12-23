@@ -1,6 +1,7 @@
 """Isolate tests before the router or its provider libraries are imported."""
 
 import os
+import threading
 import time
 
 # LiteLLM can load .env on import. Never give it a real key to cache or
@@ -33,9 +34,12 @@ def pytest_sessionstart(session):
     """A run on the wrong model list would report the other list as tested."""
     expected = os.environ.get("SKELL_E_ROUTER_EXPECT_MODEL_LIST")
     # LiteLLM 1.114 starts on its local list and installs the downloaded one from a
-    # background thread. Tests must not start on one list and finish on the other.
+    # background thread, which reports "remote" just before it installs. Tests must
+    # not start on one list and finish on the other, so wait for the thread to end.
     deadline = time.monotonic() + 120
-    while expected == "remote" and _litellm_model_list() != "remote" and time.monotonic() < deadline:
+    while expected == "remote" and time.monotonic() < deadline and (
+            _litellm_model_list() != "remote"
+            or any(thread.name.startswith("litellm-model-cost-map") for thread in threading.enumerate())):
         time.sleep(0.2)
     if expected and _litellm_model_list() != expected:
         pytest.exit(f"This run was to test LiteLLM on its {expected} model list, and LiteLLM "
