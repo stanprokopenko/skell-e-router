@@ -18,6 +18,8 @@ from importlib.metadata import version
 import pytest
 
 from skell_e_router import utils
+from skell_e_router.model_config import MODEL_CONFIG
+from tests.helpers import CHAT_COMPLETIONS_MODEL, make_chat_completions_model
 
 
 def _litellm_model_list() -> str:
@@ -75,3 +77,10 @@ def no_real_1password(monkeypatch):
     monkeypatch.setattr(utils, "_op_name_locks", {})
     monkeypatch.setattr(utils, "_op_vault_id", None)
     monkeypatch.setattr(utils, "_op_vault_missed_at", None)
+
+
+# A non-reasoning OpenAI model on Chat Completions, registered for one test.
+@pytest.fixture
+def chat_completions_model(monkeypatch):
+    monkeypatch.setitem(MODEL_CONFIG, CHAT_COMPLETIONS_MODEL, make_chat_completions_model())
+    return CHAT_COMPLETIONS_MODEL

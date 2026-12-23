@@ -108,8 +108,8 @@ def test_gpt_6_1_tools_and_effort_reach_responses_http(captured_requests, effort
     assert "top_p" not in body
 
 
-def test_gpt4o_keeps_legacy_limit(captured_requests):
-    assert ask_ai("gpt-4o", "hi", config={"openai_api_key": "sk-dummy-no-network"}, max_tokens=128) == "OK"
+def test_model_without_max_completion_tokens_sends_max_tokens(captured_requests, chat_completions_model):
+    assert ask_ai(chat_completions_model, "hi", config={"openai_api_key": "sk-dummy-no-network"}, max_tokens=128) == "OK"
     assert len(captured_requests) == 1
     path, body = captured_requests[0]
     assert path.endswith("/chat/completions")

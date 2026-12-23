@@ -1521,7 +1521,7 @@ class TestEnableCachingIntegration:
         with patch.dict("skell_e_router.model_config.MODEL_CONFIG", {
             "test-gpt": make_model(
                 provider="openai",
-                name="openai/gpt-4.1",
+                name="openai/gpt-5.6-luna",
                 supported_params={"temperature", "stream", "max_tokens"},
             )
         }):

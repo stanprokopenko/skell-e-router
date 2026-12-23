@@ -288,18 +288,6 @@ MODEL_CONFIG = {
         supports_thinking=True,
         supported_params={"reasoning_effort", "max_tokens", "stream", "tools", "tool_choice", "max_completion_tokens"}
     ),
-    "gpt-4.1": AIModel(
-        name="openai/gpt-4.1",
-        provider="openai",
-        supports_thinking=False,
-        supported_params={"temperature", "top_p", "stop", "max_tokens", "stream", "tools", "tool_choice"}
-    ),
-    "gpt-4o": AIModel(
-        name="openai/gpt-4o",
-        provider="openai",
-        supports_thinking=False,
-        supported_params={"temperature", "top_p", "stop", "max_tokens", "stream", "tools", "tool_choice"}
-    ),
 
     # OpenAI open-weight models served by Groq: provider is groq so the router checks GROQ_API_KEY.
     "gpt-oss-120b": AIModel(

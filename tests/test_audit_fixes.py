@@ -350,7 +350,7 @@ class TestLiteLLMBuildAIResponse:
     def test_r1_single_choice_unchanged(self):
         import litellm
         out = self._build(litellm.ModelResponse(
-            model="gpt-4.1",
+            model="gpt-5.6-luna",
             choices=[{"index": 0, "finish_reason": "length",
                       "message": {"role": "assistant", "content": "cut off"}}]))
         assert out.content == "cut off"
@@ -567,8 +567,8 @@ class TestResponsesStoreFalse:
         assert path.endswith("/chat/completions")
         assert "store" not in body
 
-    def test_r3_gpt41_chat_completions_has_no_store(self, captured_bodies):
-        path, body = self._ask(captured_bodies, "gpt-4.1", tools=_LOOKUP_TOOL)
+    def test_r3_non_reasoning_chat_completions_has_no_store(self, captured_bodies, chat_completions_model):
+        path, body = self._ask(captured_bodies, chat_completions_model, tools=_LOOKUP_TOOL)
         assert path.endswith("/chat/completions")
         assert "store" not in body
 

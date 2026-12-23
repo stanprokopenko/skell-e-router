@@ -1554,7 +1554,7 @@ class TestAskAi:
         mock_litellm.drop_params = True
 
         with patch.dict(os.environ, {v: "x" for v in PROVIDER_ENV_KEY.values()}):
-            result = ask_ai("gpt-4o", "What is in this image?", images=["https://example.com/cat.jpg"])
+            result = ask_ai("gpt-5.6-sol", "What is in this image?", images=["https://example.com/cat.jpg"])
 
         call_kwargs = mock_litellm.completion.call_args
         messages = call_kwargs.kwargs.get("messages") or call_kwargs[1].get("messages")

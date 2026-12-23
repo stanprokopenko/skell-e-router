@@ -50,6 +50,20 @@ def make_model(
     )
 
 
+# No registered OpenAI model is non-reasoning on Chat Completions. Tests that need
+# one register this alias with the chat_completions_model fixture.
+CHAT_COMPLETIONS_MODEL = "test-openai-chat-model"
+
+
+def make_chat_completions_model() -> AIModel:
+    return AIModel(
+        name=f"openai/{CHAT_COMPLETIONS_MODEL}",
+        provider="openai",
+        supports_thinking=False,
+        supported_params={"temperature", "top_p", "stop", "max_tokens", "stream", "tools", "tool_choice"},
+    )
+
+
 # ---------------------------------------------------------------------------
 # Mock LiteLLM response builder
 # ---------------------------------------------------------------------------

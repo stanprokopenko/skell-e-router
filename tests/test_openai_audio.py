@@ -24,6 +24,7 @@ from skell_e_router.openai_responses import (
     responses_audio_part,
 )
 from skell_e_router.utils import RouterError, _check_openai_audio
+from tests.helpers import CHAT_COMPLETIONS_MODEL
 from tests.test_audit_fixes import _DUMMY_KEYS, captured_bodies  # noqa: F401  (fixture)
 from tests.test_responses_storage import captured_stream_bodies  # noqa: F401
 
@@ -231,8 +232,8 @@ def test_malformed_content_is_never_stringified(captured_bodies, role, content):
 
 
 @pytest.mark.parametrize("key", ["messages", "input"])
-@pytest.mark.parametrize("model", ["gpt-4o", AUDIO_MODEL])
-def test_body_cannot_bypass_audio_checks(captured_bodies, key, model):
+@pytest.mark.parametrize("model", [CHAT_COMPLETIONS_MODEL, AUDIO_MODEL])
+def test_body_cannot_bypass_audio_checks(captured_bodies, chat_completions_model, key, model):
     overrides = {key: [{"role": "user", "content": [chat_audio()]}]}
     assert_raises_code("INVALID_INPUT", ask_ai, model, "hi", extra_body=overrides, config=_DUMMY_KEYS)
     assert captured_bodies == []
