@@ -355,7 +355,8 @@ def test_pre_send_error_reaches_caller_unwrapped_and_unretried(bypassed_handler,
     err = assert_raises_code("INVALID_INPUT", ask_ai, AUDIO_MODEL, "hi", audio=[WAV_URI], config=_DUMMY_KEYS)
     assert "Nothing was sent" in err.message
     assert captured_bodies == []
-    assert bypassed_handler.count("user") == 1  # one conversion, no retry
+    # The conversion and the one rebuild after checking LiteLLM's model list. The call is not retried.
+    assert bypassed_handler.count("user") == 2
 
 
 def test_pre_send_check_catches_wrong_clip_with_same_count(monkeypatch, captured_bodies):
