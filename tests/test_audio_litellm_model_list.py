@@ -6,12 +6,18 @@ package does not know `gpt-6.3-astra`, and it is the only list when
 `LITELLM_LOCAL_MODEL_COST_MAP=True` (Solar Sailer sets it) or the download of
 the current list fails. The router's registry decides which models take audio.
 
+LiteLLM's list is shared by every provider and thread in the process, so the
+router only reads it. LiteLLM also keeps the audio when the `base_model` of
+the one call is audio capable, and the router passes an OpenAI audio model the
+list already has. Nothing is registered and nothing is undone.
+
 These tests set LiteLLM's entry for the model themselves, so they cover the
 bug on either list. `scripts/test_litellm_versions.py` also runs the whole
 suite on the packaged list.
 """
 
 import copy
+import functools
 import json
 import threading
 from types import SimpleNamespace
@@ -123,11 +129,6 @@ def audio_always_lost(monkeypatch):
     monkeypatch.setattr(openai_responses._ResponsesHandler, "_convert_content_to_responses_format", without_audio)
 
 
-def _list_model(model=f"openai/{AUDIO_MODEL}"):
-    with openai_responses._audio_listing_lock:
-        return openai_responses._list_audio_model_in_litellm(model)
-
-
 def _clips_after_conversion(provider: str) -> int:
     """Audio parts left after LiteLLM converts a request for this provider's model of the same name."""
     request = openai_responses._ResponsesHandler().transform_request(
@@ -136,6 +137,80 @@ def _clips_after_conversion(provider: str) -> int:
         headers={}, litellm_logging_obj=SimpleNamespace(),
     )
     return len(audio_parts(request["input"]))
+
+
+@pytest.fixture
+def drops_audio(unlisted):
+    """Whether this LiteLLM removes audio for a model its list does not mark. 1.100.1 never does."""
+    return _clips_after_conversion("openai") == 0
+
+
+def _around_conversion(monkeypatch, number, before=None, after=None):
+    """Call `before` or `after` around a request's conversion of that number. Returns the litellm_params of each."""
+    convert = openai_responses._ResponsesHandler.transform_request
+    conversions = []
+
+    def transform_request(self, *args, **kwargs):
+        conversions.append(dict(kwargs["litellm_params"]))
+        mine = len(conversions) == number
+        if mine and before is not None:
+            before()
+        try:
+            return convert(self, *args, **kwargs)
+        finally:
+            if mine and after is not None:
+                after()
+
+    monkeypatch.setattr(openai_responses._ResponsesHandler, "transform_request", transform_request)
+    return conversions
+
+
+def _names_litellm_keeps() -> dict:
+    """Where LiteLLM's lists and sets of model names, outside its model list, mention the test model.
+
+    `litellm.register_model` adds a name to these besides writing the row.
+    """
+    def mentions(names):
+        return sorted(name for name in list(names) if isinstance(name, str) and AUDIO_MODEL in name.lower())
+
+    found = {"replayed over a reloaded list": mentions(getattr(litellm.utils, "_runtime_registered_model_cost", ()))}
+    for attribute, value in list(vars(litellm).items()):
+        if attribute == "model_cost":
+            continue
+        if isinstance(value, (list, set, frozenset, dict)):
+            found[attribute] = mentions(value)
+        if isinstance(value, dict):
+            for key, names in list(value.items()):
+                if isinstance(names, (list, set, frozenset)):
+                    found[f"{attribute}[{key!r}]"] = mentions(names)
+    return {where: names for where, names in found.items() if names}
+
+
+def _shared_state() -> tuple:
+    """Everything in LiteLLM that a registration of the test model could change."""
+    return _what_a_write_could_change(), _names_litellm_keeps()
+
+
+def _openai_audio_rows() -> list:
+    return [key for key, row in _table().items()
+            if row.get("litellm_provider") == "openai" and row.get("supports_audio_input") is True]
+
+
+def _remove_openai_audio_rows() -> None:
+    """Leave LiteLLM's list without an OpenAI model it marks audio capable. `litellm_entries` puts them back."""
+    for key in _openai_audio_rows():
+        litellm.model_cost.pop(key, None)
+    litellm.utils._invalidate_model_cost_lowercase_map()
+
+
+def _request(model=f"openai/{AUDIO_MODEL}", messages=None, options=None) -> dict:
+    """The request the router would send, built the way `complete_openai_responses` builds it."""
+    request = openai_responses._responses_request(
+        openai_responses._ResponsesHandler(), model,
+        messages or [{"role": "user", "content": [{"type": "text", "text": "transcribe"}, chat_audio()]}],
+        options or {})
+    request.pop("litellm_logging_obj", None)
+    return request
 
 
 def _litellm_lists_audio(name: str) -> bool:
@@ -176,219 +251,215 @@ def test_every_openai_audio_model_gets_through_unlisted(unlisted, captured_bodie
 
 
 # ---------------------------------------------------------------------------
-# 2. What the router changes in LiteLLM's list, and what it leaves alone
+# 2. The capability travels with the one call
 # ---------------------------------------------------------------------------
 
-def test_a_row_litellm_already_has_keeps_its_prices_and_limits(litellm_entries):
-    litellm_entries({AUDIO_MODEL: LISTED_WITHOUT_AUDIO})
-
-    assert _list_model() is not None
-
-    entry = litellm.model_cost[AUDIO_MODEL]
-    assert entry["supports_audio_input"] is True
-    kept = {field: value for field, value in LISTED_WITHOUT_AUDIO.items() if field != "supports_audio_input"}
-    assert {field: entry[field] for field in kept} == kept
-    assert set(_rows()) == {AUDIO_MODEL}
-
-
-def test_an_unlisted_model_gets_a_row_without_prices(unlisted):
-    assert _list_model() is not None
-
-    assert _litellm_lists_audio(AUDIO_MODEL)
-    [(key, entry)] = _rows().items()
-    assert key == AUDIO_MODEL and entry["litellm_provider"] == "openai"
-    assert not any(entry.get(field) for field in entry if "cost" in field)
-
-
-def test_litellm_list_is_untouched_when_audio_already_gets_through(litellm_entries, register_calls, captured_bodies):
-    listed = {**LISTED_WITHOUT_AUDIO, "supports_audio_input": True}
-    litellm_entries({AUDIO_MODEL: listed})
-    before = _rows()
+def test_the_capability_is_passed_for_the_one_conversion_and_not_sent(
+        drops_audio, register_calls, captured_bodies, monkeypatch):
+    """Sent on, `base_model` would be the model LiteLLM prices and logs the call under."""
+    conversions = _around_conversion(monkeypatch, 0)
+    sent = []
+    real = litellm.responses
+    monkeypatch.setattr(litellm, "responses", lambda **kwargs: sent.append(kwargs) or real(**kwargs))
 
     assert _ask_with_audio() == "OK"
 
+    body = _assert_one_audio_request(captured_bodies, WAV_URI)
+    [kwargs] = sent
+    assert "base_model" not in kwargs and "base_model" not in body
+    assert kwargs["model"].rpartition("/")[2] == AUDIO_MODEL and body["model"] == AUDIO_MODEL
     assert register_calls == []
-    assert _rows() == before
+    assert conversions[0] == {"custom_llm_provider": "openai"}
+    if drops_audio:
+        [borrowed] = conversions[1:]
+        assert borrowed == {"custom_llm_provider": "openai", "base_model": borrowed["base_model"]}
+        assert borrowed["base_model"] in _openai_audio_rows()
+    else:
+        assert len(conversions) == 1
 
 
-def test_text_call_never_touches_litellm_list(unlisted, register_calls, captured_bodies):
-    assert ask_ai(AUDIO_MODEL, "hi", config=KEYS) == "OK"
-    assert register_calls == []
-    assert _rows() == {}
+def test_the_borrowed_model_is_openais_own_audio_row(litellm_entries):
+    """Another provider's audio model says nothing about what OpenAI takes."""
+    assert openai_responses._litellm_audio_model() in _openai_audio_rows()
+
+    _remove_openai_audio_rows()
+
+    assert any(row.get("supports_audio_input") is True for row in _table().values())
+    assert openai_responses._litellm_audio_model() is None
+
+
+def test_request_is_refused_when_litellm_has_no_openai_audio_model(drops_audio, register_calls, captured_bodies):
+    _remove_openai_audio_rows()
+    before = _shared_state()
+
+    if drops_audio:
+        with pytest.raises(Exception) as caught:
+            _ask_with_audio()
+        assert caught.value.code == "INVALID_INPUT"
+        assert "would not reach OpenAI as audio" in caught.value.message
+        assert captured_bodies == []
+    else:
+        assert _ask_with_audio() == "OK"
+    assert _shared_state() == before and register_calls == []
 
 
 @pytest.mark.parametrize("model", [f"openai/{NO_AUDIO_MODEL}", NO_AUDIO_MODEL, "openai/no-such-model", "no-such-model"])
-def test_a_model_the_registry_says_cannot_hear_is_never_listed(unlisted, register_calls, model):
-    assert _list_model(model) is None
-    assert register_calls == []
-    assert not _litellm_lists_audio(model.rpartition("/")[2])
+def test_a_model_the_registry_says_cannot_hear_never_gets_the_capability(unlisted, audio_always_lost, monkeypatch, model):
+    conversions = _around_conversion(monkeypatch, 0)
+
+    with pytest.raises(Exception) as caught:
+        _request(model)
+
+    assert caught.value.code == "INVALID_INPUT"
+    assert conversions == [{"custom_llm_provider": "openai"}]
 
 
-def test_model_without_audio_is_still_refused_with_nothing_sent(unlisted, register_calls, captured_bodies):
+def test_model_without_audio_is_still_refused_with_nothing_sent(unlisted, register_calls, captured_bodies, monkeypatch):
+    conversions = _around_conversion(monkeypatch, 0)
+
     with pytest.raises(Exception) as caught:
         ask_ai(NO_AUDIO_MODEL, "transcribe", audio=[WAV_URI], config=KEYS)
+
     assert caught.value.code == "UNSUPPORTED_MODALITY"
-    assert captured_bodies == [] and register_calls == []
+    assert captured_bodies == [] and register_calls == [] and conversions == []
 
 
-def test_the_row_is_not_replayed_over_a_list_litellm_loads_later(unlisted):
-    """A replayed row without prices could sit in front of the priced row a later list brings."""
-    assert _list_model() is not None
-    assert _litellm_lists_audio(AUDIO_MODEL)
+def test_text_call_is_converted_once_without_the_capability(unlisted, register_calls, captured_bodies, monkeypatch):
+    conversions = _around_conversion(monkeypatch, 0)
+    before = _shared_state()
 
-    _set_litellm_entries({})
-    reapply = getattr(litellm.utils, "reapply_runtime_model_cost_registrations", None)
-    if reapply is not None:
-        reapply()
-        litellm.utils._invalidate_model_cost_lowercase_map()
+    assert ask_ai(AUDIO_MODEL, "hi", config=KEYS) == "OK"
 
-    assert _rows() == {}
-    assert AUDIO_MODEL not in getattr(litellm.utils, "_runtime_registered_model_cost", {})
+    assert conversions == [{"custom_llm_provider": "openai"}]
+    assert _shared_state() == before and register_calls == []
 
 
-def test_text_request_is_the_same_before_and_after_listing(unlisted, captured_bodies):
-    tools = [{"type": "function", "function": {
+def test_audio_is_converted_once_when_litellm_marks_the_model_itself(litellm_entries, register_calls, captured_bodies, monkeypatch):
+    litellm_entries({AUDIO_MODEL: {**LISTED_WITHOUT_AUDIO, "supports_audio_input": True}})
+    conversions = _around_conversion(monkeypatch, 0)
+    before = _shared_state()
+
+    assert _ask_with_audio() == "OK"
+
+    assert conversions == [{"custom_llm_provider": "openai"}]
+    assert _shared_state() == before and register_calls == []
+
+
+def test_the_request_equals_the_one_litellm_builds_when_its_list_marks_the_model(litellm_entries):
+    """`base_model` must carry the audio and steer nothing else: prompt cache marks, tools, reasoning."""
+    cached = {"cache_control": {"type": "ephemeral"}}
+    messages = [
+        {"role": "system", "content": [{"type": "text", "text": "Be brief.", **cached}]},
+        {"role": "user", "content": [{"type": "text", "text": "transcribe", **cached}, chat_audio(),
+                                     {"type": "text", "text": "then translate"}]},
+        {"role": "assistant", "content": "Which language?"},
+        {"role": "user", "content": "French."},
+    ]
+    options = {"reasoning_effort": "high", "max_tokens": 50, "tools": [{"type": "function", "function": {
         "name": "lookup", "description": "Look something up.",
-        "parameters": {"type": "object", "properties": {"q": {"type": "string"}}, "required": ["q"]}}}]
+        "parameters": {"type": "object", "properties": {"q": {"type": "string"}}, "required": ["q"]}}}]}
 
-    def text_call():
-        assert ask_ai(AUDIO_MODEL, "hi", system_message="Be brief.", tools=tools,
-                      reasoning_effort="high", max_tokens=50, config=KEYS) == "OK"
-        return captured_bodies.pop()
+    litellm_entries({AUDIO_MODEL: {**LISTED_WITHOUT_AUDIO, "supports_audio_input": True}})
+    marked = _request(messages=messages, options=options)
+    litellm_entries({AUDIO_MODEL: LISTED_WITHOUT_AUDIO})
+    borrowed = _request(messages=messages, options=options)
 
-    before = text_call()
-    assert _list_model() is not None
-    assert text_call() == before
+    assert len(audio_parts(marked["input"])) == 1
+    assert borrowed == marked
 
 
 # ---------------------------------------------------------------------------
-# 2b. LiteLLM's list is shared: another provider's row of the same name
+# 3. LiteLLM's list is shared: an audio request changes nothing in it
 # ---------------------------------------------------------------------------
 
-OTHER_PROVIDERS_ROWS = {
+def _without(row: dict, field: str = "supports_audio_input") -> dict:
+    return {key: value for key, value in row.items() if key != field}
+
+
+LISTS = {
+    "unlisted": {},
+    "openai bare row, audio off": {AUDIO_MODEL: LISTED_WITHOUT_AUDIO},
+    "openai bare row, audio unset": {AUDIO_MODEL: _without(LISTED_WITHOUT_AUDIO)},
+    "openai bare and prefixed rows, audio off": {
+        AUDIO_MODEL: LISTED_WITHOUT_AUDIO, f"openai/{AUDIO_MODEL}": LISTED_WITHOUT_AUDIO},
+    "openai prefixed row only, audio off": {f"openai/{AUDIO_MODEL}": LISTED_WITHOUT_AUDIO},
+    "a row without a provider, audio off": {
+        AUDIO_MODEL: {"mode": "responses", "supports_audio_input": False, "input_cost_per_token": 5e-06}},
     "azure owns the bare name, audio off": {AUDIO_MODEL: AZURE},
-    "azure owns the bare name, audio unset": {
-        AUDIO_MODEL: {field: value for field, value in AZURE.items() if field != "supports_audio_input"}},
+    "azure owns the bare name, audio unset": {AUDIO_MODEL: _without(AZURE)},
     "azure owns the bare name, openai has a prefixed row": {
         AUDIO_MODEL: AZURE, f"openai/{AUDIO_MODEL}": LISTED_WITHOUT_AUDIO},
+    # Round 2 finding 1: LiteLLM answers an unset capability from the bare row, so a
+    # bare row written for OpenAI switched audio on for this Azure deployment.
+    "azure lists it under its own prefix, audio unset": {f"azure/{AUDIO_MODEL}": _without(AZURE)},
     "other providers list it under their own prefix": {
         f"azure/{AUDIO_MODEL}": AZURE,
         f"azure_ai/{AUDIO_MODEL}": {**AZURE, "litellm_provider": "azure_ai"},
         f"openrouter/openai/{AUDIO_MODEL}": {**AZURE, "litellm_provider": "openrouter"}},
+    "another case": {"GPT-6.3-Astra": AZURE},
+    "dated snapshot": {f"{AUDIO_MODEL}-2026-12-11": AZURE},
+    "fine-tune": {f"ft:{AUDIO_MODEL}:acme": AZURE},
+    "longer prefix": {f"azure/eu/{AUDIO_MODEL}": AZURE},
 }
 
 
-def _not_openai(rows: dict) -> dict:
-    return {key: row for key, row in rows.items()
-            if (row.get("litellm_provider") if isinstance(row, dict) else row[0]) != "openai"}
+def _azure_answers() -> tuple:
+    return (litellm.supports_audio_input(model=AUDIO_MODEL, custom_llm_provider="azure"),
+            _clips_after_conversion("azure"))
 
 
-@pytest.mark.parametrize("entries", OTHER_PROVIDERS_ROWS.values(), ids=OTHER_PROVIDERS_ROWS)
-def test_openai_audio_never_changes_another_providers_row(litellm_entries, captured_bodies, entries):
-    """Regression: the bare row was written whoever owned it, so an OpenAI
-    request switched audio on for an Azure deployment of the same name."""
+@pytest.mark.parametrize("entries", LISTS.values(), ids=LISTS)
+def test_an_audio_request_changes_nothing_in_litellm(litellm_entries, register_calls, captured_bodies, entries):
+    """Whatever rows share the model's name, the request gets through and every row,
+    every list of names and Azure's real conversion are as before."""
     litellm_entries(entries)
-    theirs = _not_openai(_what_a_write_could_change())
-    azure_says = litellm.supports_audio_input(model=AUDIO_MODEL, custom_llm_provider="azure")
-    azure_clips = _clips_after_conversion("azure")
+    azure = _azure_answers()
+    _clips_after_conversion("openai")  # LiteLLM fills in fields of a row the first time it reads it
+    before = _shared_state()
 
     assert _ask_with_audio() == "OK"
 
     _assert_one_audio_request(captured_bodies, WAV_URI)
-    assert _not_openai(_what_a_write_could_change()) == theirs
-    assert litellm.supports_audio_input(model=AUDIO_MODEL, custom_llm_provider="azure") == azure_says
-    assert _clips_after_conversion("azure") == azure_clips
+    assert register_calls == []
+    assert _shared_state() == before
+    assert _azure_answers() == azure
 
 
-def test_a_row_without_a_provider_is_left_alone_even_if_the_request_is_refused(litellm_entries, captured_bodies):
-    """LiteLLM reads a row with no provider for every provider, OpenAI included,
-    and sends a write for `openai/<name>` to that same row. The row is not
-    OpenAI's to change, so the request is refused where LiteLLM drops the clip."""
-    nobodys = {AUDIO_MODEL: {"mode": "responses", "supports_audio_input": False, "input_cost_per_token": 5e-06}}
-    litellm_entries(nobodys)
-    dropped = _clips_after_conversion("openai") == 0
-
-    if dropped:
-        with pytest.raises(Exception) as caught:
-            _ask_with_audio()
-        assert caught.value.code == "INVALID_INPUT" and captured_bodies == []
-    else:  # LiteLLM 1.100.1 never drops the clip
-        assert _ask_with_audio() == "OK"
-    assert _rows() == nobodys
+HOST_DEPLOYMENTS = {
+    "the bare name, audio off": {AUDIO_MODEL: AZURE},
+    "its own prefix, audio unset (round 2 finding 1)": {f"azure/{AUDIO_MODEL}": _without(AZURE)},
+}
 
 
-def test_an_azure_deployment_a_host_registered_keeps_refusing_audio(unlisted, captured_bodies):
-    """The reviewed failure, step by step: a host registers an Azure deployment
+@pytest.mark.parametrize("deployment", HOST_DEPLOYMENTS.values(), ids=HOST_DEPLOYMENTS)
+def test_an_azure_deployment_a_host_registered_keeps_refusing_audio(unlisted, drops_audio, captured_bodies, deployment):
+    """The reviewed failures, step by step: a host registers an Azure deployment
     with the model's name, an OpenAI audio request follows, Azure must not change."""
-    litellm.register_model({AUDIO_MODEL: AZURE}, persist_across_reloads=False)
-    azure_row = copy.deepcopy(litellm.model_cost[AUDIO_MODEL])
-    azure_clips = _clips_after_conversion("azure")
-    assert azure_row["litellm_provider"] == "azure" and azure_row["supports_audio_input"] is False
+    litellm.register_model(copy.deepcopy(deployment), persist_across_reloads=False)
+    azure = _azure_answers()
+    assert azure == (False, 0 if drops_audio else 1)
+    before = _shared_state()
 
     assert _ask_with_audio() == "OK"
 
     _assert_one_audio_request(captured_bodies, WAV_URI)
-    assert litellm.model_cost[AUDIO_MODEL] == azure_row
-    assert _clips_after_conversion("azure") == azure_clips
-    assert not litellm.supports_audio_input(model=AUDIO_MODEL, custom_llm_provider="azure")
-    assert _litellm_lists_audio(AUDIO_MODEL) or _clips_after_conversion("openai") == 1
+    assert _azure_answers() == azure
+    assert _shared_state() == before
 
 
-NAME_VARIANTS = {
-    "another case": "GPT-6.3-Astra", "dated snapshot": f"{AUDIO_MODEL}-2026-12-11",
-    "fine-tune": f"ft:{AUDIO_MODEL}:acme", "longer prefix": f"azure/eu/{AUDIO_MODEL}",
-}
+REFUSED = {"unlisted": {}, "listed without audio": {AUDIO_MODEL: LISTED_WITHOUT_AUDIO},
+           "azure owns the bare name": {AUDIO_MODEL: AZURE}}
 
 
-@pytest.mark.parametrize("key", NAME_VARIANTS.values(), ids=NAME_VARIANTS)
-def test_no_other_row_in_the_list_changes_for_a_variant_of_the_name(unlisted, captured_bodies, key):
-    """LiteLLM matches names loosely: by case, by date suffix, by base model. Wherever it
-    sends the router's write, only OpenAI's own row for the exact name may change."""
-    litellm.model_cost[key] = copy.deepcopy(AZURE)
-    litellm.utils._invalidate_model_cost_lowercase_map()
-    before = _what_a_write_could_change()
+@pytest.mark.parametrize("entries", REFUSED.values(), ids=REFUSED)
+def test_a_refused_request_leaves_litellm_as_it_was(
+        litellm_entries, audio_always_lost, register_calls, captured_bodies, entries):
+    """The refusal stays the last word if a LiteLLM change drops audio another way.
 
-    assert _ask_with_audio() == "OK"
-
-    _assert_one_audio_request(captured_bodies, WAV_URI)
-    after = _what_a_write_could_change()
-    changed = {row for row in after.keys() | before.keys() if after.get(row) != before.get(row)}
-    assert changed <= {AUDIO_MODEL, f"openai/{AUDIO_MODEL}"}
-    assert all(after[row]["litellm_provider"] == "openai" for row in changed)
-
-
-OPENAI_ROWS = {
-    "bare and prefixed rows, audio off": {
-        AUDIO_MODEL: LISTED_WITHOUT_AUDIO, f"openai/{AUDIO_MODEL}": LISTED_WITHOUT_AUDIO},
-    "prefixed row only, audio off": {f"openai/{AUDIO_MODEL}": LISTED_WITHOUT_AUDIO},
-    "bare row, audio unset": {
-        AUDIO_MODEL: {field: value for field, value in LISTED_WITHOUT_AUDIO.items() if field != "supports_audio_input"}},
-}
-
-
-@pytest.mark.parametrize("entries", OPENAI_ROWS.values(), ids=OPENAI_ROWS)
-def test_audio_gets_through_whichever_row_litellm_reads_for_openai(litellm_entries, captured_bodies, entries):
-    """Regression: with a bare and a prefixed OpenAI row, the bare one was written and LiteLLM read the other."""
+    Round 2 finding 4: a registration that was undone still left the model's name
+    in LiteLLM's lists of each provider's models."""
     litellm_entries(entries)
-
-    assert _ask_with_audio() == "OK"
-
-    _assert_one_audio_request(captured_bodies, WAV_URI)
-    for key, row in _rows().items():
-        kept = {field: value for field, value in entries.get(key, {}).items() if field != "supports_audio_input"}
-        assert row["litellm_provider"] == "openai"
-        assert {field: row[field] for field in kept} == kept
-
-
-FAILED_REQUEST_ROWS = {"unlisted": {}, "listed without audio": {AUDIO_MODEL: LISTED_WITHOUT_AUDIO},
-                       "azure owns the bare name": {AUDIO_MODEL: AZURE}}
-
-
-@pytest.mark.parametrize("entries", FAILED_REQUEST_ROWS.values(), ids=FAILED_REQUEST_ROWS)
-def test_a_refused_request_leaves_litellm_list_as_it_was(litellm_entries, audio_always_lost, captured_bodies, entries):
-    """The refusal stays the last word if a LiteLLM change drops audio another way."""
-    litellm_entries(entries)
-    before = _what_a_write_could_change()
+    before = _shared_state()
 
     with pytest.raises(Exception) as caught:
         _ask_with_audio()
@@ -396,35 +467,92 @@ def test_a_refused_request_leaves_litellm_list_as_it_was(litellm_entries, audio_
     assert caught.value.code == "INVALID_INPUT"
     assert "would not reach OpenAI as audio" in caught.value.message
     assert captured_bodies == []
-    assert _what_a_write_could_change() == before
+    assert _shared_state() == before and register_calls == []
     assert not _litellm_lists_audio(AUDIO_MODEL)
 
 
-# ---------------------------------------------------------------------------
-# 3. Cost: an entry the router adds has no prices
-# ---------------------------------------------------------------------------
-
-def test_openai_audio_models_are_priced_by_the_registry():
-    """LiteLLM may not know such a model, so its price cannot come from LiteLLM's list."""
-    for alias, model in MODEL_CONFIG.items():
-        if model.is_openai and model.supports_audio_input:
-            assert model.authoritative_pricing and model.pricing, alias
-
-
 @pytest.mark.parametrize("entries", [{}, {AUDIO_MODEL: LISTED_WITHOUT_AUDIO}], ids=["unlisted", "listed without audio"])
-def test_audio_call_reports_the_registry_price(litellm_entries, captured_bodies, entries):
+def test_a_conversion_that_raises_leaves_litellm_as_it_was(
+        litellm_entries, drops_audio, register_calls, monkeypatch, entries):
+    """Round 2 finding 3: an exception after the registration skipped its undo."""
     litellm_entries(entries)
-    pricing = MODEL_CONFIG[AUDIO_MODEL].pricing
+    before = _shared_state()
 
-    response = _ask_with_audio(rich_response=True)
+    def fail():
+        raise RuntimeError("conversion failed")
 
-    # The fake reply bills one input and one output token.
-    assert response.cost == pytest.approx((pricing["input"] + pricing["output"]) / 1_000_000)
+    conversions = _around_conversion(monkeypatch, 2 if drops_audio else 1, before=fail)
+
+    with pytest.raises(RuntimeError, match="conversion failed"):
+        _request()
+
+    assert len(conversions) == (2 if drops_audio else 1)
+    assert _shared_state() == before and register_calls == []
 
 
 # ---------------------------------------------------------------------------
-# 4. Requests that arrive together
+# 4. Other threads write LiteLLM's list while a request is built
 # ---------------------------------------------------------------------------
+
+DEPLOYMENT = {"litellm_provider": "azure", "mode": "responses",
+              "input_cost_per_token": 5e-06, "output_cost_per_token": 9e-06}
+
+
+def _another_thread_registers_at_every_step(monkeypatch) -> dict:
+    """Each time the request converts, asks LiteLLM about audio or registers a
+    model, another thread registers one more priced Azure deployment."""
+    host_registers = litellm.register_model
+    registered = {}
+
+    def register_one():
+        key = f"azure/review-invoice-v{len(registered) + 1}"
+        registered[key] = dict(DEPLOYMENT)
+        thread = threading.Thread(target=host_registers, args=({key: dict(DEPLOYMENT)},),
+                                  kwargs={"persist_across_reloads": False})
+        thread.start()
+        thread.join(timeout=60)
+
+    def then_register(step):
+        @functools.wraps(step)
+        def stepped(*args, **kwargs):
+            try:
+                return step(*args, **kwargs)
+            finally:
+                register_one()
+        return stepped
+
+    monkeypatch.setattr(openai_responses._ResponsesHandler, "transform_request",
+                        then_register(openai_responses._ResponsesHandler.transform_request))
+    for step in ("supports_audio_input", "register_model"):
+        monkeypatch.setattr(litellm, step, then_register(getattr(litellm, step)))
+    return registered
+
+
+def test_a_deployment_another_thread_registers_mid_request_keeps_its_row(unlisted, captured_bodies, monkeypatch):
+    """Round 2 finding 2: the undo took every row that appeared during the request for its own and deleted it."""
+    registered = _another_thread_registers_at_every_step(monkeypatch)
+
+    assert _ask_with_audio() == "OK"
+
+    _assert_one_audio_request(captured_bodies, WAV_URI)
+    assert registered
+    for key, row in registered.items():
+        kept = litellm.model_cost.get(key) or {}
+        assert {field: kept.get(field) for field in row} == row, key
+
+
+def test_a_list_published_between_the_two_conversions_keeps_its_rows(drops_audio, register_calls, captured_bodies, monkeypatch):
+    """Round 2 finding 2: the undo deleted a priced row that a list loaded after the registration brought."""
+    published = {AUDIO_MODEL: LISTED_WITHOUT_AUDIO}
+    conversions = _around_conversion(monkeypatch, 2, before=lambda: _set_litellm_entries(published))
+
+    assert _ask_with_audio() == "OK"
+
+    _assert_one_audio_request(captured_bodies, WAV_URI)
+    assert len(conversions) == (2 if drops_audio else 1)
+    assert _rows() == (published if drops_audio else {})
+    assert register_calls == []
+
 
 def _together(count, call):
     start = threading.Barrier(count)
@@ -446,30 +574,39 @@ def _together(count, call):
     return results
 
 
-def test_model_is_listed_once_when_requests_arrive_together(unlisted, monkeypatch):
-    calls = []
-    real = litellm.register_model
+def test_audio_requests_that_arrive_together_all_get_through(unlisted, register_calls, captured_bodies):
+    before = _shared_state()
 
-    def slow_register(*args, **kwargs):
-        calls.append(args)
-        threading.Event().wait(0.2)  # hold the door open for the other threads
-        return real(*args, **kwargs)
-
-    monkeypatch.setattr(litellm, "register_model", slow_register)
-
-    results = _together(8, _list_model)
-
-    assert all(undo is not None for undo in results) and len(results) == 8
-    assert len(calls) == 1
-
-
-def test_audio_requests_that_arrive_together_all_get_through(unlisted, captured_bodies):
     results = _together(6, _ask_with_audio)
 
     assert results == ["OK"] * 6
     assert len(captured_bodies) == 6
     for path, body in captured_bodies:
         _assert_one_audio_request([(path, body)], WAV_URI)
+    assert _shared_state() == before and register_calls == []
+
+
+# ---------------------------------------------------------------------------
+# 4b. Cost: LiteLLM's list has no price for a model it does not know
+# ---------------------------------------------------------------------------
+
+def test_openai_audio_models_are_priced_by_the_registry():
+    """LiteLLM may not know such a model, so its price cannot come from LiteLLM's list."""
+    for alias, model in MODEL_CONFIG.items():
+        if model.is_openai and model.supports_audio_input:
+            assert model.authoritative_pricing and model.pricing, alias
+
+
+@pytest.mark.parametrize("entries", [{}, {AUDIO_MODEL: LISTED_WITHOUT_AUDIO}], ids=["unlisted", "listed without audio"])
+def test_audio_call_reports_the_registry_price(litellm_entries, captured_bodies, entries):
+    """Not the price of the model whose capability the conversion borrowed."""
+    litellm_entries(entries)
+    pricing = MODEL_CONFIG[AUDIO_MODEL].pricing
+
+    response = _ask_with_audio(rich_response=True)
+
+    # The fake reply bills one input and one output token.
+    assert response.cost == pytest.approx((pricing["input"] + pricing["output"]) / 1_000_000)
 
 
 # ---------------------------------------------------------------------------
@@ -520,11 +657,11 @@ def test_meta_through_litellm_sends_audio_as_audio(bodies):
 # 6. LiteLLM's list changes under a running process
 # ---------------------------------------------------------------------------
 
-def test_audio_still_gets_through_after_litellm_replaces_its_list(litellm_entries, captured_bodies):
+def test_audio_still_gets_through_after_litellm_replaces_its_list(litellm_entries, register_calls, captured_bodies):
     """LiteLLM 1.114 starts on its packaged list and installs the downloaded one later.
 
-    A host application can also reload the list. Either can drop what the
-    router added, so every audio request checks again.
+    A host application can also reload the list. The router keeps nothing in
+    it, so every audio request reads the list it finds.
     """
     for entries in ({}, {AUDIO_MODEL: LISTED_WITHOUT_AUDIO}, {}):
         litellm_entries(entries)
@@ -532,32 +669,14 @@ def test_audio_still_gets_through_after_litellm_replaces_its_list(litellm_entrie
     assert len(captured_bodies) == 3
     for request in captured_bodies:
         _assert_one_audio_request([request], WAV_URI)
-
-
-def _change_list_around_first_conversion(monkeypatch, before=None, after=None):
-    """Replace LiteLLM's row for the model while the request's first conversion runs."""
-    convert = openai_responses._ResponsesHandler.transform_request
-    conversions = []
-
-    def transform_request(self, *args, **kwargs):
-        conversions.append(1)
-        if len(conversions) == 1 and before is not None:
-            _set_litellm_entries(before)
-        try:
-            return convert(self, *args, **kwargs)
-        finally:
-            if len(conversions) == 1 and after is not None:
-                _set_litellm_entries(after)
-
-    monkeypatch.setattr(openai_responses._ResponsesHandler, "transform_request", transform_request)
-    return conversions
+    assert register_calls == []
 
 
 def test_audio_gets_through_when_the_list_loses_the_model_mid_request(litellm_entries, monkeypatch, captured_bodies):
     """Regression: the list was read once before converting. A reload that
     published a row without audio after that read got the request refused."""
     litellm_entries({AUDIO_MODEL: {**LISTED_WITHOUT_AUDIO, "supports_audio_input": True}})
-    _change_list_around_first_conversion(monkeypatch, before={AUDIO_MODEL: LISTED_WITHOUT_AUDIO})
+    _around_conversion(monkeypatch, 1, before=lambda: _set_litellm_entries({AUDIO_MODEL: LISTED_WITHOUT_AUDIO}))
 
     assert _ask_with_audio() == "OK"
     _assert_one_audio_request(captured_bodies, WAV_URI)
@@ -565,12 +684,12 @@ def test_audio_gets_through_when_the_list_loses_the_model_mid_request(litellm_en
 
 def test_audio_gets_through_when_the_list_gains_the_model_mid_request(
         litellm_entries, monkeypatch, register_calls, captured_bodies):
-    """LiteLLM 1.114's download can land between the conversion that lost the clip and the check."""
+    """LiteLLM 1.114's download can land between the conversion that lost the clip and the next one."""
     litellm_entries({AUDIO_MODEL: LISTED_WITHOUT_AUDIO})
-    conversions = _change_list_around_first_conversion(
-        monkeypatch, after={AUDIO_MODEL: {**LISTED_WITHOUT_AUDIO, "supports_audio_input": True}})
+    listed = {AUDIO_MODEL: {**LISTED_WITHOUT_AUDIO, "supports_audio_input": True}}
+    conversions = _around_conversion(monkeypatch, 1, after=lambda: _set_litellm_entries(listed))
 
     assert _ask_with_audio() == "OK"
     _assert_one_audio_request(captured_bodies, WAV_URI)
-    assert register_calls == []
+    assert register_calls == [] and _rows() == listed
     assert len(conversions) <= 2

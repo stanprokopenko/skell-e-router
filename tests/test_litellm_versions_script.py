@@ -6,8 +6,11 @@ warning, tested only the pyproject minimum and exited 0.
 
 import importlib.util
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
+
+from tests import conftest
 
 SCRIPT = Path(__file__).resolve().parent.parent / "scripts" / "test_litellm_versions.py"
 
@@ -89,3 +92,26 @@ def test_one_failing_model_list_fails_the_run(script, monkeypatch, tmp_path, cap
 
     assert script.main(["--venv-dir", str(tmp_path)]) == 1
     assert "LiteLLM 1.106.6 (skell-e-web production), local model list: FAILED" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("thread_alive, stops", [(True, True), (False, False)], ids=["still installing", "installed"])
+def test_a_remote_list_run_does_not_start_while_litellm_still_installs_the_list(monkeypatch, thread_alive, stops):
+    """Regression: once the 120 second wait was over, a list reported as remote was
+    accepted with LiteLLM's download thread still alive, so tests could start on one
+    list and finish on the other."""
+    clock = [0.0]
+    download = SimpleNamespace(name="litellm-model-cost-map-refresh")
+    monkeypatch.setenv("SKELL_E_ROUTER_EXPECT_MODEL_LIST", "remote")
+    monkeypatch.setattr(conftest, "_litellm_model_list", lambda: "remote")
+    monkeypatch.setattr(conftest, "time", SimpleNamespace(
+        monotonic=lambda: clock[0], sleep=lambda seconds: clock.__setitem__(0, clock[0] + seconds)))
+    monkeypatch.setattr(conftest, "threading", SimpleNamespace(enumerate=lambda: [download] if thread_alive else []))
+
+    if stops:
+        with pytest.raises(pytest.exit.Exception) as stopped:
+            conftest.pytest_sessionstart(None)
+        assert stopped.value.returncode == 2 and "still installing" in str(stopped.value)
+        assert clock[0] >= 120
+    else:
+        conftest.pytest_sessionstart(None)
+        assert clock[0] == 0
