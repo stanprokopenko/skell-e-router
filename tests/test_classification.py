@@ -2,8 +2,11 @@
 
 from copy import deepcopy
 from functools import partial
+from types import SimpleNamespace
 from tenacity import Retrying
 import base64
+import json
+import math
 import traceback
 from unittest.mock import MagicMock
 
@@ -32,20 +35,35 @@ ANSWER = {
 }
 
 
-def http_response(data=None, status=200, headers=None):
+def http_response(data=None, status=200, headers=None, content=None):
+    """A streamed response stand-in: status and headers first, then a body.
+
+    ``_request`` reads ``status_code`` and ``headers`` before the body, reads
+    ``content`` (bytes) only for a 200 and ``json()`` only for a 429.
+    """
     response = MagicMock()
     response.status_code = status
     response.headers = headers or {}
-    response.json.return_value = deepcopy(ANSWER if data is None else data)
+    if content is None:
+        content = json.dumps(ANSWER if data is None else data).encode()
+    response.content = content
+    response.json.side_effect = lambda: json.loads(response.content)
     response.__enter__.return_value = response
     return response
+
+
+def sent_headers(call):
+    """The headers a request would carry, including the auth callable's."""
+    request = SimpleNamespace(headers=dict(call.kwargs["headers"]))
+    call.kwargs["auth"](request)
+    return request.headers
 
 
 @pytest.fixture
 def transport(monkeypatch):
     monkeypatch.setenv("TYPESAFE_API_KEY", "env-key")
     post = MagicMock(return_value=http_response())
-    monkeypatch.setattr(implementation.requests, "post", post)
+    monkeypatch.setattr(implementation, "_http", lambda: SimpleNamespace(post=post))
     monkeypatch.setattr(implementation, "Retrying", partial(Retrying, sleep=lambda _: None))
     return post
 
@@ -62,7 +80,9 @@ def test_contract_and_native_probabilities(transport):
     transport.assert_called_once_with(
         "https://api.typesafe.ai/v1/systemone",
         json={"model": "jev-1.13.0", "state": {"message": "Refund me", "amount": 15}, "questions": QUESTIONS},
-        headers={"Authorization": "Bearer explicit-key"}, timeout=2.5, allow_redirects=False)
+        headers={}, auth=transport.call_args.kwargs["auth"], timeout=2.5, allow_redirects=False,
+        stream=True)
+    assert sent_headers(transport.call_args) == {"Authorization": "Bearer explicit-key"}
 
 
 @pytest.mark.parametrize("image_format", ["png", "jpg", "jpeg"])
@@ -77,8 +97,9 @@ def test_image_assets_use_preview_header_and_preserve_references(image_format, t
     result = classify("jev-latest", state, questions, assets=assets, timeout=7)
     sent = transport.call_args.kwargs
     assert sent["json"] == {"model": "jev-latest", "state": state, "questions": questions, "assets": assets}
-    assert sent["headers"] == {"Authorization": "Bearer env-key", "TypeSafe-Danger-Zone-Images": "true"}
-    assert sent["timeout"] == 7 and sent["allow_redirects"] is False
+    assert sent_headers(transport.call_args) == {"Authorization": "Bearer env-key",
+                                                 "TypeSafe-Danger-Zone-Images": "true"}
+    assert sent["timeout"] == 7 and sent["allow_redirects"] is False and sent["stream"] is True
     assert result.answers == ANSWER["answers"] and result.input_tokens == 1000
     # TypeSafe bills image tokens at the text input rate and counts them in
     # usage.input_tokens (docs.typesafe.ai/images, "Image tokens").
@@ -264,7 +285,7 @@ def test_structured_descriptions_and_environment_key(transport):
     questions["route"]["instructions"] = {"task": "Choose queue"}
     questions["route"]["criteria"]["billing"] = {"examples": ["Refund me"]}
     classify("jev", ["message"], questions)
-    assert transport.call_args.kwargs["headers"]["Authorization"] == "Bearer env-key"
+    assert sent_headers(transport.call_args)["Authorization"] == "Bearer env-key"
 
 
 def test_choice_maximum_options(transport):
@@ -408,12 +429,33 @@ def test_transient_then_success_honors_retry_after(transport, monkeypatch):
     sleep.assert_called_once_with(2)
 
 
-def test_connection_error_is_safe_and_retried(transport):
+def test_connection_error_of_unknown_phase_is_safe_and_not_retried(transport):
+    # The failure never reached a tracked connection, so the request may have
+    # gone out: it is never sent again.
     transport.side_effect = requests.ConnectionError("env-key private-state")
+    with pytest.raises(RouterError) as caught:
+        classify("jev", "private-state", QUESTIONS)
+    assert transport.call_count == 1
+    assert caught.value.details["category"] == "connection"
+    assert caught.value.details["retryable"] is False
+    assert caught.value.details["request_sent"] is True
+    assert "env-key" not in str(caught.value) and "private-state" not in str(caught.value)
+    assert caught.value.__context__ is None
+
+
+def test_connection_error_before_anything_was_sent_is_safe_and_retried(transport):
+    def post(*args, **kwargs):
+        implementation._exchange.sent = False  # a connection was still being opened
+        raise requests.ConnectionError("env-key private-state")
+
+    transport.side_effect = post
     with pytest.raises(RouterError) as caught:
         classify("jev", "private-state", QUESTIONS)
     assert transport.call_count == 3
     assert caught.value.details["category"] == "connection"
+    assert caught.value.details["retryable"] is True
+    assert "request_sent" not in caught.value.details
+    assert "env-key" not in str(caught.value) and "private-state" not in str(caught.value)
     assert caught.value.__context__ is None
 
 
@@ -432,10 +474,71 @@ def test_malformed_success_fails_without_retry(path, value, transport):
     target[path[-1]] = value
     transport.return_value = http_response(data)
     with pytest.raises(RouterError) as caught:
-        classify("jev", "text", QUESTIONS)
+        classify("jev", "text", QUESTIONS, max_attempts=3)
     assert caught.value.code == "PROVIDER_ERROR"
+    assert caught.value.message == "Provider returned a malformed response."
+    assert caught.value.details["category"] == "malformed_response"
+    assert caught.value.details["retryable"] is False
     assert caught.value.__context__ is None
     assert transport.call_count == 1
+
+
+@pytest.mark.parametrize("count", [10 ** 320, 1_000_000_001], ids=["321-digits", "over-the-ceiling"])
+def test_out_of_range_token_count_on_a_malformed_success_is_not_reported(count, transport):
+    # A count no request can have is unknown, not a number for a ledger.
+    data = deepcopy(ANSWER)
+    data["answers"] = {}
+    data["usage"] = {"input_tokens": count, "output_tokens": 2}
+    transport.return_value = http_response(data)
+    with pytest.raises(RouterError) as caught:
+        classify("jev", "text", QUESTIONS, max_attempts=3)
+    assert transport.call_count == 1
+    assert caught.value.details["category"] == "malformed_response"
+    assert caught.value.details["retryable"] is False
+    assert "input_tokens" not in caught.value.details
+    assert caught.value.details["output_tokens"] == 2
+
+
+@pytest.mark.parametrize("field", ["input_tokens", "output_tokens"])
+@pytest.mark.parametrize("count", [10 ** 320, 1_000_000_001], ids=["321-digits", "over-the-ceiling"])
+def test_out_of_range_token_count_on_a_usable_answer_is_a_malformed_response(count, field, transport):
+    data = deepcopy(ANSWER)
+    data["usage"][field] = count
+    transport.return_value = http_response(data)
+    with pytest.raises(RouterError) as caught:
+        classify("jev", "text", QUESTIONS, max_attempts=3)
+    assert transport.call_count == 1
+    assert caught.value.message == "Provider returned a malformed response."
+    assert caught.value.details["category"] == "malformed_response"
+    assert caught.value.details["retryable"] is False
+    assert field not in caught.value.details
+    other = "output_tokens" if field == "input_tokens" else "input_tokens"
+    assert caught.value.details[other] == ANSWER["usage"][other]
+
+
+def test_token_count_at_the_ceiling_is_accepted(transport):
+    assert implementation._MAX_TOKEN_COUNT == 1_000_000_000
+    data = deepcopy(ANSWER)
+    data["usage"] = {"input_tokens": implementation._MAX_TOKEN_COUNT, "output_tokens": 0}
+    transport.return_value = http_response(data)
+    result = classify("jev", "text", QUESTIONS)
+    assert result.input_tokens == 1_000_000_000
+    assert result.cost is not None and math.isfinite(result.cost)
+
+
+@pytest.mark.parametrize("headers", [{}, {"Retry-After": "1"}], ids=["bare", "retry-after"])
+@pytest.mark.parametrize("status", [501, 505])
+def test_permanent_5xx_is_sent_once_and_is_not_retryable(status, headers, transport):
+    # 501 Not Implemented and 505 HTTP Version Not Supported do not pass
+    # with time: one request, never marked safe to send again.
+    transport.return_value = http_response({}, status, headers)
+    with pytest.raises(RouterError) as caught:
+        classify("jev", "text", QUESTIONS, max_attempts=3)
+    assert transport.call_count == 1
+    assert caught.value.details["status_code"] == status
+    assert caught.value.details["retryable"] is False
+    assert "retry_after_seconds" not in caught.value.details
+    assert "request_sent" not in caught.value.details
 
 
 BOX_QUESTION = {"tip": {"type": "box", "instructions": "The tip of the pencil in `frame`."}}
@@ -496,8 +599,10 @@ def test_malformed_box_answer_fails_without_retry(path, value, transport):
         target[path[-1]] = value
     transport.return_value = http_response(data)
     with pytest.raises(RouterError) as caught:
-        classify("jev-latest", "text", BOX_QUESTION)
+        classify("jev-latest", "text", BOX_QUESTION, max_attempts=3)
     assert caught.value.code == "PROVIDER_ERROR"
+    assert caught.value.details["category"] == "malformed_response"
+    assert caught.value.details["retryable"] is False
     assert caught.value.__context__ is None
     assert transport.call_count == 1
 
@@ -513,8 +618,12 @@ def test_box_question_mixes_with_other_types(transport):
 
 
 def test_invalid_json_body_is_sanitized(transport):
-    transport.return_value.json.side_effect = ValueError("env-key private-state")
+    transport.return_value = http_response(content=b"env-key private-state")
     with pytest.raises(RouterError) as caught:
-        classify("jev", "text", QUESTIONS)
+        classify("jev", "text", QUESTIONS, max_attempts=3)
     assert "env-key" not in str(caught.value)
+    assert caught.value.details["category"] == "malformed_response"
+    assert caught.value.details["retryable"] is False
+    assert "input_tokens" not in caught.value.details
+    assert caught.value.__context__ is None
     assert transport.call_count == 1
