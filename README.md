@@ -282,7 +282,7 @@ Call `clear_vault_cache()` on sign-out to forget vault results and discard outst
 
 GitHub runs the whole offline suite on every push and pull request, once for each supported LiteLLM with each supported google-genai. Each of those runs twice, on the model list LiteLLM downloads and on the one inside its package, which Solar Sailer uses. The result shows on the commit and on the pull request. The workflow is `.github/workflows/tests.yml`. It has no secrets and makes no provider calls. It runs on Linux with Python 3.11, so three Windows-only tests are skipped there. Run the suite on Windows to cover them.
 
-The supported versions are listed once, in `pyproject.toml` under `[tool.skell-e-router.tested-versions]`. To add or drop one, edit that list. The script and the workflow both read it. The script stops if the list misses the minimum LiteLLM in `dependencies`, or skell-e-web's production pin when that repo is checked out next to this one. GitHub cannot see skell-e-web, so when its pin changes, update the list here.
+The supported versions are listed once, in `pyproject.toml` under `[tool.skell-e-router.tested-versions]`. To add or drop one, edit that list. The script and the workflow both read it. The script stops if the list misses the minimum LiteLLM in `dependencies`. When skell-e-web is checked out next to this repo, it also stops if the list misses that repo's production pin or if it cannot read one exact `litellm==` pin there. GitHub cannot see skell-e-web, so when its pin changes, update the list here.
 
 Run the same matrix locally with Python 3.11 or later:
 

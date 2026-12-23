@@ -9,8 +9,9 @@ API version the same way.
 The versions are listed once, in pyproject.toml under
 [tool.skell-e-router.tested-versions]. Every LiteLLM runs with every
 google-genai. The script stops if the list misses the minimum LiteLLM in
-pyproject.toml, or the pin in skell-e-web's backend/requirements.txt when that
-checkout is next to this repo.
+pyproject.toml. When a skell-e-web checkout is next to this repo, it also stops
+if the list misses the LiteLLM pin in that repo's backend/requirements.txt, or
+if it cannot read one exact pin there.
 
 Each combination runs twice, once per model list LiteLLM can be on. LiteLLM reads
 the list at import: "remote" is the current one it downloads, "local" is the
@@ -27,7 +28,7 @@ Usage, from the repo root or a worktree:
 .github/workflows/tests.yml runs the last form once per combination, taken from --list-json.
 
 One environment per combination is built under --venv-dir and reused on later runs.
-Exit code 0 only if the suite passes on every combination that ran.
+Exit code 0 only if every run passed at least one test and failed none.
 """
 
 import argparse
@@ -36,7 +37,7 @@ import os
 import re
 import subprocess
 import sys
-import tomllib
+import tempfile
 from pathlib import Path
 from typing import NamedTuple
 
@@ -72,6 +73,8 @@ def show(command, **kwargs) -> int:
 
 
 def pyproject() -> dict:
+    import tomllib  # Python 3.11. Here, so the script's own tests also load on 3.10.
+
     return tomllib.loads((REPO / "pyproject.toml").read_text(encoding="utf-8"))
 
 
@@ -92,12 +95,24 @@ def main_checkout() -> Path:
 
 
 def skell_e_web_version() -> str | None:
-    requirements = main_checkout().parent / "skell-e-web" / "backend" / "requirements.txt"
-    if not requirements.is_file():
+    """The LiteLLM skell-e-web pins. None only when there is no checkout to read, as on GitHub.
+
+    A checkout whose pin cannot be read stops the script. Skipping it would pass
+    a release check that never looked at production's version.
+    """
+    checkout = main_checkout().parent / "skell-e-web"
+    if not checkout.is_dir():
         return None
+    requirements = checkout / "backend" / "requirements.txt"
+    text = requirements.read_text(encoding="utf-8-sig") if requirements.is_file() else ""
+    lines = [re.sub(r"(^|\s)#.*", "", line).strip() for line in text.splitlines()]
+    found = [line for line in lines if re.match(r"litellm(?![\w.-])", line, re.IGNORECASE)]
     # The whole version, so a suffix such as rc1 or .post2 is compared too.
-    match = re.search(r"^litellm==([^\s#;,]+)", requirements.read_text(encoding="utf-8"), re.MULTILINE)
-    return match.group(1) if match else None
+    pins = [re.fullmatch(r"litellm\s*(?:\[[^\]]*\])?\s*==\s*([\w.!+-]+)", line, re.IGNORECASE) for line in found]
+    if len(pins) != 1 or pins[0] is None:
+        raise SystemExit(f"Need one exact LiteLLM pin, litellm==VERSION, in {requirements}. Found: {found or 'none'}. "
+                         "Without it nothing compares production's version with the list in pyproject.toml.")
+    return pins[0].group(1)
 
 
 def missing_versions(listed: list[str]) -> list[str]:
@@ -131,6 +146,24 @@ def environment(venv_dir: Path, combination: Combination) -> Path:
     return python
 
 
+def run_suite(python: Path, model_list: str, pytest_args: list[str]) -> str:
+    """Run the suite on one model list and say how it ended: "passed, ..." or "FAILED, ...".
+
+    pytest also exits 0 when it only lists tests. So tests/conftest.py writes the
+    number of tests that passed to a file, and a run without any is a failure.
+    """
+    with tempfile.TemporaryDirectory() as folder:
+        passed = Path(folder) / "passed"
+        code = show([python, "-m", "pytest", "-q", "-rfEs", "-p", "no:cacheprovider", "tests", *pytest_args],
+                    cwd=REPO, env={**os.environ, "SKELL_E_ROUTER_LITELLM_VERSIONS_RUN": str(passed),
+                                   "LITELLM_LOCAL_MODEL_COST_MAP": MODEL_LISTS[model_list],
+                                   "SKELL_E_ROUTER_EXPECT_MODEL_LIST": model_list})
+        count = int(passed.read_text(encoding="utf-8")) if passed.is_file() else 0
+    if code:
+        return f"FAILED, pytest exit code {code}"
+    return f"passed, {count} tests" if count else "FAILED, no test passed"
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--venv-dir", type=Path, default=os.environ.get("SKELL_E_ROUTER_TEST_VENVS"),
@@ -147,6 +180,10 @@ def main(argv=None) -> int:
     args = parser.parse_args(argv)
 
     listed = tested_versions()
+    for library in ("litellm", "google-genai"):
+        if not isinstance(listed.get(library), list) or not listed[library]:
+            parser.error(f"[tool.skell-e-router.tested-versions] in pyproject.toml needs a list of at least "
+                         f"one {library} version.")
     missing = missing_versions(listed["litellm"])
     if missing:
         parser.error(f"[tool.skell-e-router.tested-versions] in pyproject.toml misses {' and '.join(missing)}. "
@@ -164,20 +201,16 @@ def main(argv=None) -> int:
     results = {}
     for combination in combinations:
         python = environment(args.venv_dir, combination)
-        for model_list, local_only in MODEL_LISTS.items():
+        for model_list in MODEL_LISTS:
             print(f"\n=== {combination}, {model_list} model list ===", flush=True)
-            results[combination, model_list] = show(
-                [python, "-m", "pytest", "-q", "-rfEs", "-p", "no:cacheprovider", "tests", *args.pytest_args],
-                cwd=REPO, env={**os.environ, "SKELL_E_ROUTER_LITELLM_VERSIONS_RUN": "1",
-                               "LITELLM_LOCAL_MODEL_COST_MAP": local_only,
-                               "SKELL_E_ROUTER_EXPECT_MODEL_LIST": model_list})
+            results[combination, model_list] = run_suite(python, model_list, args.pytest_args)
 
     print("\n=== Result ===")
-    for (combination, model_list), code in results.items():
-        print(f"{combination}, {model_list} model list: {'passed' if code == 0 else f'FAILED, pytest exit code {code}'}")
-    if args.litellm or args.google_genai:
-        print("This run was limited by --litellm or --google-genai. It does not cover the whole list.")
-    return 0 if all(code == 0 for code in results.values()) else 1
+    for (combination, model_list), result in results.items():
+        print(f"{combination}, {model_list} model list: {result}")
+    if args.litellm or args.google_genai or args.pytest_args:
+        print("This run was limited by its arguments. It does not cover the whole list and suite.")
+    return 0 if all(result.startswith("passed") for result in results.values()) else 1
 
 
 if __name__ == "__main__":

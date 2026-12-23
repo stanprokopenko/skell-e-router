@@ -14,6 +14,7 @@ for _name in tuple(os.environ):
 os.environ.pop("SKELL_E_ROUTER_OP_VAULT", None)
 
 from importlib.metadata import version
+from pathlib import Path
 
 import pytest
 
@@ -54,7 +55,9 @@ def pytest_sessionstart(session):
 
 def pytest_terminal_summary(terminalreporter):
     """One pair of versions on one model list is not what ships. Say so after every run."""
-    if os.environ.get("SKELL_E_ROUTER_LITELLM_VERSIONS_RUN"):
+    passed_file = os.environ.get("SKELL_E_ROUTER_LITELLM_VERSIONS_RUN")
+    if passed_file:  # set by the script, which fails a run in which no test passed
+        Path(passed_file).write_text(str(len(terminalreporter.stats.get("passed", []))), encoding="utf-8")
         return
     terminalreporter.write_line(
         f"This run covers LiteLLM {version('litellm')} on its {_litellm_model_list()} model list with "
