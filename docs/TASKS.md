@@ -33,6 +33,7 @@
 - [x] Same change: a malformed content part is refused as `INVALID_INPUT` before LiteLLM reads the messages. LiteLLM 1.114 reads every part first and raised `TypeError` on one, reported as `PROVIDER_ERROR`.
 - [x] `python scripts/test_litellm_versions.py --venv-dir <dir>` runs the suite on every supported version. Every other pytest run ends with a line saying which versions it covered. 1,996 tests pass on 1.100.1, 1.106.6 and 1.114.2.
 - [x] GitHub runs the suite on every push and pull request, for each LiteLLM and google-genai in `[tool.skell-e-router.tested-versions]`, on both of LiteLLM's model lists ([how it works](../README.md#testing-and-releasing)).
+- [ ] `pyproject.toml` allows Python 3.10, and LiteLLM 1.100.1, its minimum, does not import there (`NotRequired` from `typing`, new in 3.11), so the router does not load. LiteLLM 1.106.6 and 1.114.2 do load. GitHub tests Python 3.11 only. On 3.10 with LiteLLM 1.114.2, 45 tests in `tests/test_credential_errors.py` fail because their helper calls `add_note`, also new in 3.11. Raise `requires-python` to 3.11 in the next release, or fix both and add 3.10 to the workflow. Checked 2026-12-22.
 
 ## Claude Opus 5.6 and Sonnet 5.6, 2026-12-21
 
