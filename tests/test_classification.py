@@ -6,6 +6,7 @@ from types import SimpleNamespace
 from tenacity import Retrying
 import base64
 import json
+import math
 import traceback
 from unittest.mock import MagicMock
 
@@ -480,6 +481,64 @@ def test_malformed_success_fails_without_retry(path, value, transport):
     assert caught.value.details["retryable"] is False
     assert caught.value.__context__ is None
     assert transport.call_count == 1
+
+
+@pytest.mark.parametrize("count", [10 ** 320, 1_000_000_001], ids=["321-digits", "over-the-ceiling"])
+def test_out_of_range_token_count_on_a_malformed_success_is_not_reported(count, transport):
+    # A count no request can have is unknown, not a number for a ledger.
+    data = deepcopy(ANSWER)
+    data["answers"] = {}
+    data["usage"] = {"input_tokens": count, "output_tokens": 2}
+    transport.return_value = http_response(data)
+    with pytest.raises(RouterError) as caught:
+        classify("jev", "text", QUESTIONS, max_attempts=3)
+    assert transport.call_count == 1
+    assert caught.value.details["category"] == "malformed_response"
+    assert caught.value.details["retryable"] is False
+    assert "input_tokens" not in caught.value.details
+    assert caught.value.details["output_tokens"] == 2
+
+
+@pytest.mark.parametrize("field", ["input_tokens", "output_tokens"])
+@pytest.mark.parametrize("count", [10 ** 320, 1_000_000_001], ids=["321-digits", "over-the-ceiling"])
+def test_out_of_range_token_count_on_a_usable_answer_is_a_malformed_response(count, field, transport):
+    data = deepcopy(ANSWER)
+    data["usage"][field] = count
+    transport.return_value = http_response(data)
+    with pytest.raises(RouterError) as caught:
+        classify("jev", "text", QUESTIONS, max_attempts=3)
+    assert transport.call_count == 1
+    assert caught.value.message == "Provider returned a malformed response."
+    assert caught.value.details["category"] == "malformed_response"
+    assert caught.value.details["retryable"] is False
+    assert field not in caught.value.details
+    other = "output_tokens" if field == "input_tokens" else "input_tokens"
+    assert caught.value.details[other] == ANSWER["usage"][other]
+
+
+def test_token_count_at_the_ceiling_is_accepted(transport):
+    assert implementation._MAX_TOKEN_COUNT == 1_000_000_000
+    data = deepcopy(ANSWER)
+    data["usage"] = {"input_tokens": implementation._MAX_TOKEN_COUNT, "output_tokens": 0}
+    transport.return_value = http_response(data)
+    result = classify("jev", "text", QUESTIONS)
+    assert result.input_tokens == 1_000_000_000
+    assert result.cost is not None and math.isfinite(result.cost)
+
+
+@pytest.mark.parametrize("headers", [{}, {"Retry-After": "1"}], ids=["bare", "retry-after"])
+@pytest.mark.parametrize("status", [501, 505])
+def test_permanent_5xx_is_sent_once_and_is_not_retryable(status, headers, transport):
+    # 501 Not Implemented and 505 HTTP Version Not Supported do not pass
+    # with time: one request, never marked safe to send again.
+    transport.return_value = http_response({}, status, headers)
+    with pytest.raises(RouterError) as caught:
+        classify("jev", "text", QUESTIONS, max_attempts=3)
+    assert transport.call_count == 1
+    assert caught.value.details["status_code"] == status
+    assert caught.value.details["retryable"] is False
+    assert "retry_after_seconds" not in caught.value.details
+    assert "request_sent" not in caught.value.details
 
 
 BOX_QUESTION = {"tip": {"type": "box", "instructions": "The tip of the pencil in `frame`."}}

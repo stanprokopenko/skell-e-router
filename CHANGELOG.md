@@ -18,6 +18,10 @@
 
 **Fixed:** the caller's key is sent as explicit request authentication. A netrc entry for the host used to replace the `Authorization` header of every call.
 
+**Fixed:** a token count that is negative, not an integer or above 1,000,000,000 makes the answer `category: "malformed_response"` and is left out of the reported counts. A 321-digit count in a 200 used to overflow the caller's arithmetic.
+
+**Fixed:** an error the caller was already handling no longer changes the category. `classify()` called inside `except TimeoutError:` used to report a certificate failure as a timeout, because Python chains the caller's error onto anything raised below it.
+
 What changes for callers of `classify()`:
 
 - Up to 64 idle connections to `api.typesafe.ai` stay open for the life of the process. There is nothing to close: they end with the process, and a forked child builds its own. More than 64 threads still work; the extra connections close after their request.

@@ -467,6 +467,101 @@ def test_certificate_failure_is_not_retried(sent, fake_http):
     assert caught.value.__context__ is None
 
 
+def _inside_a_handler_for(unrelated, call):
+    """Run ``call`` the way a caller does from inside its own ``except``
+    block: Python makes the error being handled the ``__context__`` of
+    every error raised below it."""
+    try:
+        raise unrelated
+    except type(unrelated):
+        return call()
+
+
+_UNRELATED = [
+    lambda: TimeoutError("unrelated"),
+    lambda: ConnectionResetError(10054, "unrelated"),
+    lambda: ssl.SSLEOFError(8, "unrelated"),
+    lambda: requests.ReadTimeout("unrelated"),
+]
+_UNRELATED_IDS = ["timeout", "reset", "tls-eof", "requests-read-timeout"]
+
+
+@pytest.mark.parametrize("unrelated", _UNRELATED, ids=_UNRELATED_IDS)
+@pytest.mark.parametrize("sent", [False, None])
+def test_certificate_failure_inside_a_callers_handler_is_still_tls(sent, unrelated, fake_http):
+    # The error the caller was already handling is not part of this
+    # attempt's failure: a refused certificate stays "tls" and is sent once.
+    fake_http.side_effect = _raising_in_phase(_bad_certificate, sent)
+
+    def call():
+        with pytest.raises(RouterError) as caught:
+            classify("jev", "text", QUESTIONS, max_attempts=3)
+        return caught.value
+
+    error = _inside_a_handler_for(unrelated(), call)
+    assert fake_http.call_count == 1
+    assert error.message == TLS_MESSAGE
+    assert error.details["category"] == "tls"
+    assert error.details["retryable"] is False
+    assert "request_sent" not in error.details
+
+
+@pytest.mark.parametrize("sent,retryable,attempts", [(False, True, 3), (None, False, 1)])
+def test_connection_failure_inside_a_callers_timeout_handler_is_not_a_timeout(
+        sent, retryable, attempts, fake_http):
+    fake_http.side_effect = _raising_in_phase(requests.ConnectionError, sent)
+
+    def call():
+        with pytest.raises(RouterError) as caught:
+            classify("jev", "text", QUESTIONS, max_attempts=3)
+        return caught.value
+
+    error = _inside_a_handler_for(TimeoutError("unrelated"), call)
+    assert fake_http.call_count == attempts
+    assert error.details["category"] == "connection"
+    assert error.details["retryable"] is retryable
+
+
+def test_drop_chained_inside_the_attempt_still_counts_in_a_callers_handler(fake_http):
+    # An implicit chain made during the attempt is the attempt's own: a
+    # handshake cut that the transport re-raised as a bare TLS error is
+    # still a retryable connection error, whatever the caller was handling.
+    def post(*args, **kwargs):
+        implementation._exchange.sent = False
+        try:
+            raise ssl.SSLEOFError(8, "EOF occurred in violation of protocol")
+        except ssl.SSLEOFError:
+            raise requests.exceptions.SSLError("handshake failed")
+
+    fake_http.side_effect = post
+
+    def call():
+        with pytest.raises(RouterError) as caught:
+            classify("jev", "text", QUESTIONS, max_attempts=3)
+        return caught.value
+
+    error = _inside_a_handler_for(ValueError("unrelated"), call)
+    assert fake_http.call_count == 3
+    assert error.details["category"] == "connection"
+    assert error.details["retryable"] is True
+
+
+def test_wrapped_stops_at_the_error_active_when_the_attempt_began():
+    older = KeyError("before the caller")
+    outer = TimeoutError("the caller's")
+    outer.__context__ = older
+    inner = ssl.SSLEOFError(8, "inside the attempt")
+    inner.__context__ = outer
+    error = requests.exceptions.SSLError("wrapped")
+    error.__context__ = inner
+    assert list(implementation._wrapped(error, outer)) == [error, inner]
+    assert outer in list(implementation._wrapped(error))
+    assert implementation._tls_drop(error, outer) is True
+    refusal = requests.exceptions.SSLError(ssl.SSLCertVerificationError(1, "refused"))
+    refusal.__context__ = outer
+    assert implementation._tls_drop(refusal, outer) is False
+
+
 def test_tls_failure_after_the_request_went_out_is_a_sent_connection_error(fake_http):
     # Once the request was written, any TLS failure may follow an answer the
     # provider billed: it is a connection failure marked sent, not "tls".

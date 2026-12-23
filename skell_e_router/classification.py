@@ -7,6 +7,7 @@ import math
 import os
 import socket
 import ssl
+import sys
 import threading
 import time
 from http.cookiejar import DefaultCookiePolicy
@@ -323,13 +324,21 @@ if hasattr(os, "register_at_fork"):
     os.register_at_fork(after_in_child=_reset_transport_after_fork)
 
 
-def _wrapped(exc):
-    """``exc`` and the errors it wraps (args, reason, cause, context)."""
+def _wrapped(exc, outer=None):
+    """``exc`` and the errors it wraps (args, reason, cause, context).
+
+    ``outer`` is the error the caller was already handling when the attempt
+    began. Python makes it the ``__context__`` of whatever is raised below
+    that handler, so the walk stops there: it is not part of this failure,
+    and neither is anything it wraps. Chains made during the attempt are
+    walked as before.
+    """
     seen = set()
     pending = [exc]
     while pending and len(seen) < 16:
         current = pending.pop()
-        if not isinstance(current, BaseException) or id(current) in seen:
+        if (not isinstance(current, BaseException) or id(current) in seen
+                or current is outer):
             continue
         seen.add(id(current))
         yield current
@@ -341,18 +350,19 @@ def _wrapped(exc):
 _TLS_DROPS = (ssl.SSLEOFError, ssl.SSLZeroReturnError, ConnectionError, TimeoutError)
 
 
-def _tls_drop(exc):
+def _tls_drop(exc, outer=None):
     """True when a TLS failure is a connection that was cut, not a refusal.
 
     Only a cut is worth another try. Every other TLS failure stays the same
     on the next attempt: a certificate that does not verify, a hostname
     that does not match, a protocol version or cipher the two sides do not
-    share. Sorted by class only; no text is read or copied.
+    share. Sorted by class only; no text is read or copied. ``outer`` is
+    the caller's own error, left out of the search (``_wrapped``).
     """
-    return any(isinstance(error, _TLS_DROPS) for error in _wrapped(exc))
+    return any(isinstance(error, _TLS_DROPS) for error in _wrapped(exc, outer))
 
 
-def _transport_failure(exc, sent, expired):
+def _transport_failure(exc, sent, expired, outer=None):
     """The fresh, blank error that stands for a failed exchange, or None.
 
     Blank so none of the provider's or the network's text travels with it.
@@ -363,16 +373,18 @@ def _transport_failure(exc, sent, expired):
     the provider may have received, answered and billed it. A TLS failure
     that is not a cut connection is a ``ProviderTLSError`` unless the
     request had already gone out. ``expired`` says the exchange hit its
-    deadline, which reads as a timeout whatever the cut looked like. None
-    leaves ``exc`` to the general handling (not retryable).
+    deadline, which reads as a timeout whatever the cut looked like.
+    ``outer`` is the error that was already being handled when the attempt
+    began: a caller's unrelated timeout must not make this failure read as
+    one. None leaves ``exc`` to the general handling (not retryable).
     """
     if (isinstance(exc, requests.exceptions.SSLError) and sent is not True
-            and not expired and not _tls_drop(exc)):
+            and not expired and not _tls_drop(exc, outer)):
         return ProviderTLSError()
     # A read timeout while the body is streamed arrives wrapped in a
     # connection error, so the wrapped classes are checked too.
     timed_out = expired or isinstance(exc, requests.Timeout) or any(
-        isinstance(error, (ReadTimeoutError, TimeoutError)) for error in _wrapped(exc))
+        isinstance(error, (ReadTimeoutError, TimeoutError)) for error in _wrapped(exc, outer))
     if not timed_out and not isinstance(
             exc, (requests.ConnectionError, requests.exceptions.ChunkedEncodingError)):
         return None
@@ -521,6 +533,9 @@ def _request(payload, api_key, timeout):
         headers["TypeSafe-Danger-Zone-Images"] = "true"
     watch = _Watch(time.monotonic() + timeout)
     failure = refusal = body = None
+    # Whatever the caller was handling when this attempt began. It becomes
+    # the context of every error raised below and is not this attempt's.
+    outer = sys.exc_info()[1]
     _exchange.sent = None
     _exchange.watch = watch
     _watchdog.add(watch)
@@ -532,10 +547,11 @@ def _request(payload, api_key, timeout):
             else:
                 body = response.content
     except (requests.RequestException, OSError) as exc:
-        failure = _transport_failure(exc, getattr(_exchange, "sent", None), watch.expired)
+        failure = _transport_failure(exc, getattr(_exchange, "sent", None), watch.expired, outer)
         if failure is None:
             raise
     finally:
+        outer = None
         _exchange.watch = None
         _watchdog.discard(watch)
     if failure is not None:
@@ -552,13 +568,28 @@ def _request(payload, api_key, timeout):
     raise MalformedProviderSuccess()
 
 
+#: The largest token count one answer may report. A request holds a few
+#: million tokens at most, so a billion is a thousand times anything real
+#: and still an exact number in every float and 64-bit field downstream.
+#: A larger count (a provider fault, or a body that is not the provider's)
+#: is not a count: an answer that carries one is malformed, and a malformed
+#: answer does not report it. A 321-digit count used to overflow the cost
+#: arithmetic and the caller's own usage checks.
+_MAX_TOKEN_COUNT = 1_000_000_000
+
+
+def _token_count(value):
+    """True for a usable token count: a plain int from 0 to the ceiling."""
+    return type(value) is int and 0 <= value <= _MAX_TOKEN_COUNT
+
+
 def _reported_usage(data):
     """Token counts a malformed success still reported, for the caller's ledger."""
     usage = data.get("usage") if isinstance(data, dict) else None
     if not isinstance(usage, dict):
         return {}
     return {key: usage[key] for key in ("input_tokens", "output_tokens")
-            if type(usage.get(key)) is int and usage[key] >= 0}
+            if _token_count(usage.get(key))}
 
 
 def _number(value, maximum=1):
@@ -661,7 +692,7 @@ def _parse(data, questions, model):
     if usage is not None and not isinstance(usage, dict):
         raise ValueError("Invalid usage")
     counts = [(usage or {}).get(k) for k in ("input_tokens", "output_tokens")]
-    if any(v is not None and (type(v) is not int or v < 0) for v in counts):
+    if any(v is not None and not _token_count(v) for v in counts):
         raise ValueError("Invalid token count")
     return ClassificationResponse(
         answers=answers, model=data["model"], input_tokens=counts[0], output_tokens=counts[1],
@@ -692,6 +723,8 @@ def classify(model: str, state: str | dict | list, questions: dict, *,
     529. A failure after the request went out (``details["request_sent"]``)
     and a malformed 200 (``category: "malformed_response"``, with the token
     counts it reported) are ``retryable: False``: resending could bill twice.
+    A token count that is negative, not an int or above a billion makes the
+    answer malformed and is left out of the reported counts.
     A secure connection that cannot be set up or verified (certificate,
     hostname, protocol version) is ``category: "tls"``, also not retryable.
     An attempt is cut at ``timeout`` seconds overall, however slowly an
