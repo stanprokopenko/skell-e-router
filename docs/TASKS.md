@@ -6,7 +6,7 @@
 
 ## Gemini API version, 2026-12-22
 
-- [ ] Before merging Deep Research, keep evidence of a truncated report across failed reconnects. See the [final review](deep-research-review-round-3-2026-12-22.md) for the reproduction and remaining worker and report issues.
+- [ ] Before merging Deep Research, check the chosen report against the longest matching replay and retain a known job ID on timeout. See the [one-commit check](deep-research-check-4fb8fe6.md).
 - [ ] Deep Research follow-ups on main. Keep known job IDs on polling errors, stop polling unknown states and clarify missing dollar costs. See the [final review](deep-research-review-round-3-2026-12-22.md#caller-impact-and-scope).
 - [x] Fixed, unreleased: the router built Google clients without naming an API version, so it used the SDK's default. google-genai 3.0 moved that default from v1beta to v1. Preview models exist only on v1beta, so `gemini-3-flash-preview` answered 404 on any install with google-genai 3.x (skell-e-web production from 2026-12-15), and file lookups and Deep Research moved to v1 with it. Every client now names `GEMINI_API_VERSION` (`v1beta`) in `gemini_direct.py`. Tests: `tests/test_gemini_api_version.py`. Real calls on google-genai 3.12.0: 404 before, a reply after.
 - [x] Checked against Google's model list on 2026-12-22: all 14 Gemini model ids the router registers answer on v1beta, so none was removed. Only `gemini-3-flash-preview` and `gemini-3.1-pro-preview` are missing from v1. `gemini-3.1-pro-preview` goes through LiteLLM, which names v1beta itself, and was never affected.
