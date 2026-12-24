@@ -290,9 +290,11 @@ def complete_openai_responses(model, messages, **kwargs):
     ]
     if refusals:
         choices[0].message.refusal = "\n".join(refusals)
-    if reason in ("max_output_tokens", "content_filter"):
+    if reason or raw.status == "incomplete":
+        # OpenAI cut the reply off. A reason with no chat equivalent, such as
+        # "max_messages", keeps OpenAI's own name. It must never read as "stop".
         for choice in choices:
-            choice.finish_reason = "length" if reason == "max_output_tokens" else "content_filter"
+            choice.finish_reason = "length" if reason == "max_output_tokens" else reason or "incomplete"
     response = litellm.ModelResponse(
         id=raw.id, model=raw.model, choices=choices,
         usage=ResponseAPILoggingUtils._transform_response_api_usage_to_chat_usage(raw.usage),

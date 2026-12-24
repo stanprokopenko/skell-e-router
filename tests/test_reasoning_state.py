@@ -554,3 +554,35 @@ def test_responses_metadata_survives_normalization(captured_bodies, monkeypatch,
     else:
         assert result.finish_reason == kind
         assert result.reasoning_state[0]["encrypted_content"] == "ENC"
+
+
+@pytest.mark.parametrize("details, expected", [
+    ({"reason": "max_messages"}, "max_messages"),
+    ({"reason": "a_reason_added_later"}, "a_reason_added_later"),
+    (None, "incomplete"),
+])
+@pytest.mark.parametrize("output", ["reasoning", "text", "tool call"])
+def test_a_reply_openai_cut_off_is_not_a_normal_finish(captured_bodies, monkeypatch, details, expected, output):
+    """Regression: every cut-off other than the token cap and the content filter read as "stop"."""
+    import httpx
+    from skell_e_router import ask_ai
+    original_send = httpx.Client.send
+
+    def send(client, request, **kwargs):
+        payload = original_send(client, request, **kwargs).json()
+        reasoning = {"type": "reasoning", "id": "rs_1", "summary": [], "encrypted_content": "ENC"}
+        payload["output"] = {
+            "reasoning": [reasoning],
+            "text": [reasoning, *payload["output"]],
+            "tool call": [reasoning, {"type": "function_call", "id": "fc_1", "call_id": "call_1",
+                                      "name": "lookup", "arguments": "{}", "status": "completed"}],
+        }[output]
+        payload["status"] = "incomplete"
+        payload["incomplete_details"] = details
+        return httpx.Response(200, json=payload, request=request)
+
+    monkeypatch.setattr(httpx.Client, "send", send)
+    result = ask_ai("gpt-6-luna", "hi", tools=_LOOKUP_TOOL, config=_DUMMY_KEYS, rich_response=True)
+    assert result.finish_reason == expected
+    assert bool(result.content) == (output == "text")
+    assert bool(result.tool_calls) == (output == "tool call")
