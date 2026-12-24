@@ -280,7 +280,9 @@ def complete_openai_responses(model, messages, **kwargs):
     choices = handler._convert_response_output_to_choices(
         raw.output, handle_raw_dict_callback=handler._handle_raw_dict_response_item,
     )
-    reason = getattr(getattr(raw, "incomplete_details", None), "reason", None)
+    # The SDK leaves the details as a plain dict when it does not know the reason.
+    details = getattr(raw, "incomplete_details", None)
+    reason = details.get("reason") if isinstance(details, dict) else getattr(details, "reason", None)
     if not choices:
         choices = [litellm.Choices(message=litellm.Message(role="assistant", content=""))]
     refusals = [
