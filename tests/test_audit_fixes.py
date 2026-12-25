@@ -392,8 +392,10 @@ class TestAnthropicOverloaded:
     def test_e3_overloaded_error_is_transient(self):
         from skell_e_router.anthropic_direct import _is_transient_anthropic_error
         response = httpx.Response(529, request=httpx.Request("POST", "https://api.anthropic.com/v1/messages"))
-        exc = anthropic.OverloadedError("Overloaded", response=response,
-                                        body={"type": "error", "error": {"type": "overloaded_error"}})
+        # Built by the SDK: older versions do not export OverloadedError.
+        exc = anthropic.Anthropic(api_key="test-key")._make_status_error(
+            "Overloaded", body={"type": "error", "error": {"type": "overloaded_error"}}, response=response)
+        assert type(exc).__name__ == "OverloadedError"
         assert exc.status_code == 529
         assert _is_transient_anthropic_error(exc) is True
 

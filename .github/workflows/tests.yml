@@ -1,4 +1,4 @@
-# Runs the offline suite on every supported LiteLLM and google-genai version.
+# Runs the offline suite on every supported LiteLLM, google-genai and Anthropic SDK version.
 # The versions come from [tool.skell-e-router.tested-versions] in pyproject.toml.
 # No secrets, no provider calls, nothing published.
 name: Tests
@@ -31,7 +31,7 @@ jobs:
           echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
 
   suite:
-    name: LiteLLM ${{ matrix.litellm }}, google-genai ${{ matrix.google_genai }}
+    name: LiteLLM ${{ matrix.litellm }}, google-genai ${{ matrix.google_genai }}, anthropic ${{ matrix.anthropic }}
     needs: versions
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -49,8 +49,10 @@ jobs:
         env:
           LITELLM_VERSION: ${{ matrix.litellm }}
           GENAI_VERSION: ${{ matrix.google_genai }}
+          ANTHROPIC_VERSION: ${{ matrix.anthropic }}
         run: >
           python scripts/test_litellm_versions.py
           --venv-dir "$RUNNER_TEMP/venvs"
           --litellm "$LITELLM_VERSION"
           --google-genai "$GENAI_VERSION"
+          --anthropic "$ANTHROPIC_VERSION"

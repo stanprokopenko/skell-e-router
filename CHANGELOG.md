@@ -4,6 +4,18 @@
 
 **Added:** newer Claude models sign each thinking block over the system prompt, the tools and every message in front of it. When one of those changed, `claude-fable-5-2` and `claude-opus-5-6` answer 400, and Anthropic does not promise that the 5.5 models never will. The router now names that refusal: `RouterError.details["thinking_prefix_mismatch"]` is True, still without any provider text. `ask_ai(..., drop_mismatched_thinking=True)` asks Anthropic to leave out the blocks that no longer fit (`prefix_mismatch_behavior: "drop_block"`, with its beta header). It applies to adaptive thinking on the direct Anthropic path and changes nothing with thinking off or on a manual budget. It never switches thinking on: without a thinking parameter only the models that think by default get it (`AIModel.thinks_by_default`). Streams name the refusal too. Without it every request is the same as before.
 
+## 3.65.1 - 2026-12-25
+
+**Fixed:** on Anthropic SDK 1.0 and later, `claude-haiku-4-5`, `claude-sonnet-4-6`, `claude-opus-4-5` and `claude-opus-4-6` failed with `PROVIDER_ERROR` "Provider request failed" on every call that set `temperature`, and on every call with thinking (`reasoning_effort`, `budget_tokens` or `thinking`), where the router sets the temperature to 1 itself. Nothing was sent. SDK 1.0 removed `temperature`, `top_p` and `top_k` from its methods, and SDK 2.0 moved to Anthropic's API version 2026-10-21, which refuses all three on every model. The router now sends them in a form every SDK takes, and names API version 2023-06-01 (`anthropic_direct.ANTHROPIC_API_VERSION`) on every direct Claude call, where these four models still accept them. A caller gets the temperature it asks for, as before. Other Claude models never took one, and the router still leaves it out for them.
+
+**Later:** every direct Claude call names 2023-06-01, so before Anthropic retires it, a router release has to move all Claude models to the newer version. Models that take no `temperature` lose nothing by that. The four above will then answer at the default temperature of 1.0, because the newer version has no replacement, so a call that uses `temperature=0` for steadier answers loses that. That release also has to take the setting out of their `supported_params`, or their calls fail.
+
+**Note:** a caller cannot choose the API version. The router's value also beats an `anthropic-version` in `ANTHROPIC_CUSTOM_HEADERS`.
+
+**Changed:** the router requires `anthropic>=0.77.0,<3` (was `>=0.39.0`). The old minimum could not send `reasoning_effort` to a model with adaptive thinking, because `output_config` arrived in 0.77.0. SDK majors 1 and 2 each broke calls, so a new major now waits until the suite passes on it. The limit works when pip resolves dependencies. An install with `--no-deps` ignores it.
+
+**Tests:** GitHub also runs the suite on Anthropic SDK 0.77.0, 1.5.0 and 2.25.0. New tests send every setting the router takes, for every Claude model, through the real SDK to a local server. The old ones replaced the SDK and passed on the versions that failed.
+
 ## 3.65.0 - 2026-12-25
 
 **Removed:** `o1`, `o3`, `gpt-5`, `gpt-5-mini` and `gpt-5-nano`. OpenAI has shut all five down and answers every call to them with 404. The names, with or without `openai/`, now raise the unknown-model error. OpenAI's replacements are `gpt-5.6-sol` for `o1`, `o3` and `gpt-5`, `gpt-5.6-terra` for `gpt-5-mini`, and `gpt-5.6-luna` for `gpt-5-nano`. These accept `reasoning_effort` `none` to `xhigh` but not `minimal`, which the `gpt-5` models took. `AIModel.is_openai_o_series` is gone too, since no registered model matched it and no project used it.
