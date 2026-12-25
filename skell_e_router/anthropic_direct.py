@@ -117,23 +117,12 @@ def _sanitize_tool_id(tool_id):
 _THINKING_BLOCK_TYPES = ("thinking", "redacted_thinking")
 
 
-# Newer Claude models sign each thinking block over the system prompt, the
-# tools and every message in front of it. When one of those changed since, they
-# can refuse the request with a 400 that is known only by this phrase.
-# https://platform.claude.com/docs/en/build-with-claude/preserved-thinking/fix-bound-to-a-different-conversation
+# For ``drop_mismatched_thinking``. errors.py names the refusal it answers.
 THINKING_BINDING_BETA = "thinking-binding-controls-2026-08-01"
-_BOUND_ELSEWHERE = "bound to a different conversation"
 
 # Tools added, replaced or withdrawn by a message in the middle of a conversation.
 # https://platform.claude.com/docs/en/build-with-claude/mid-conversation-system-messages
 INLINE_TOOLS_BETA = "inline-tools-2026-09-15"
-
-
-def is_thinking_prefix_mismatch(exc: Exception) -> bool:
-    """Whether Claude refused a thinking block because something in front of it changed."""
-    message = getattr(exc, "message", None)
-    return (getattr(exc, "status_code", None) == 400
-            and isinstance(message, str) and _BOUND_ELSEWHERE in message)
 
 
 def _merge_consecutive_roles(messages: list[dict]) -> list[dict]:
@@ -632,20 +621,30 @@ def _build_create_params(ai_model, kwargs: dict, tool_changes: bool = False) -> 
         params["tool_choice"] = {"type": "auto"}
 
     # betas -> extra_headers
-    betas = kwargs.get("betas") or []
-    if isinstance(betas, str):
-        betas = [betas]
-    # Adaptive is what these models do without the parameter. With any other
-    # thinking type the setting is a 400.
+    betas = kwargs.get("betas")
+    needed = []
     if kwargs.get("drop_mismatched_thinking"):
-        thinking = params.get("thinking", {"type": "adaptive"})
-        if thinking.get("type") == "adaptive":
+        # The setting sits inside the thinking parameter, and it must never
+        # switch thinking on. Without the parameter only a model that thinks
+        # by default gets it, spelled out as the adaptive thinking it does
+        # anyway. With thinking off the setting is a 400.
+        thinking = params.get("thinking")
+        if thinking is None and ai_model.thinks_by_default:
+            thinking = {"type": "adaptive"}
+        if isinstance(thinking, dict) and thinking.get("type") == "adaptive":
             params["thinking"] = {**thinking, "block_binding": {"prefix_mismatch_behavior": "drop_block"}}
-            betas = [*betas, THINKING_BINDING_BETA]
-    if tool_changes and INLINE_TOOLS_BETA not in betas:
-        betas = [*betas, INLINE_TOOLS_BETA]
+            needed.append(THINKING_BINDING_BETA)
+    if tool_changes:
+        needed.append(INLINE_TOOLS_BETA)
+    if needed:
+        given = [betas] if isinstance(betas, str) else betas or []
+        if not isinstance(given, (list, tuple)) or not all(isinstance(beta, str) for beta in given):
+            raise RouterError(code="INVALID_PARAM", message="'betas' must be a string or a list of strings.")
+        betas = [*given, *(beta for beta in needed if beta not in given)]
     if betas:
-        extra_headers = {"anthropic-beta": ",".join(betas)}
+        if isinstance(betas, list):
+            betas = ",".join(betas)
+        extra_headers = {"anthropic-beta": betas}
 
     return params, extra_headers
 

@@ -417,7 +417,7 @@ response = ask_ai(
 
 ### Claude thinking after a changed history
 
-Newer Claude models refuse a replayed `reasoning_state` when anything in front of it changed since: the system prompt, a tool, an earlier message. The error is a `RouterError` with `details["thinking_prefix_mismatch"]` set to True. Keep the history append-only if you can. If you cannot, send the request again with `drop_mismatched_thinking=True`, and keep sending it for that conversation. Claude then works without the thinking that no longer fits. Do not set it on every call, because it hides a change your code makes. See Anthropic's [guide](https://platform.claude.com/docs/en/build-with-claude/preserved-thinking/fix-bound-to-a-different-conversation).
+Newer Claude models refuse a replayed `reasoning_state` when anything in front of it changed since: the system prompt, a tool, an earlier message. The error is a `RouterError` with `details["thinking_prefix_mismatch"]` set to True. Keep the history append-only if you can. If you cannot, send the request again with `drop_mismatched_thinking=True`, and keep sending it for that conversation. Claude then works without the thinking that no longer fits. The setting never switches thinking on: with thinking off or on a manual budget it changes nothing. Do not set it on every call, because it hides a change your code makes. See Anthropic's [guide](https://platform.claude.com/docs/en/build-with-claude/preserved-thinking/fix-bound-to-a-different-conversation).
 
 ### Tools changed in the middle of a conversation
 

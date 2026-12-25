@@ -15,6 +15,12 @@ _MESSAGES = {
     "tls": "Provider secure connection could not be set up or verified.",
 }
 
+# Newer Claude models sign each thinking block over the system prompt, the
+# tools and every message in front of it. When one of those changed since, they
+# can refuse the request with a 400 that is known only by this phrase.
+# https://platform.claude.com/docs/en/build-with-claude/preserved-thinking/fix-bound-to-a-different-conversation
+_BOUND_ELSEWHERE = "bound to a different conversation"
+
 
 class MalformedProviderResponse(Exception):
     """A provider finished a generation by reporting its own output as malformed.
@@ -99,6 +105,9 @@ def provider_error(exc, error_type, *, code="PROVIDER_ERROR", details=None):
     safe_details["category"] = category
     if status is not None:
         safe_details["status_code"] = status
+    if status == 400 and _BOUND_ELSEWHERE in str(getattr(exc, "message", "")):
+        # The caller decides: drop_mismatched_thinking=True on the next try.
+        safe_details["thinking_prefix_mismatch"] = True
     return error_type(code=code, message=_MESSAGES[category], details=safe_details)
 
 

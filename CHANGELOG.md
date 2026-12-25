@@ -6,7 +6,7 @@
 
 ## 3.66.0 - 2026-12-25
 
-**Added:** newer Claude models sign each thinking block over the system prompt, the tools and every message in front of it. When one of those changed, `claude-fable-5-2` and `claude-opus-5-6` answer 400, and Anthropic does not promise that the 5.5 models never will. The router now names that refusal: `RouterError.details["thinking_prefix_mismatch"]` is True, still without any provider text. `ask_ai(..., drop_mismatched_thinking=True)` asks Anthropic to leave out the blocks that no longer fit (`prefix_mismatch_behavior: "drop_block"`, with its beta header). It applies to adaptive thinking on the direct Anthropic path and changes nothing with thinking off or on a manual budget. Without it every request is the same as before.
+**Added:** newer Claude models sign each thinking block over the system prompt, the tools and every message in front of it. When one of those changed, `claude-fable-5-2` and `claude-opus-5-6` answer 400, and Anthropic does not promise that the 5.5 models never will. The router now names that refusal: `RouterError.details["thinking_prefix_mismatch"]` is True, still without any provider text. `ask_ai(..., drop_mismatched_thinking=True)` asks Anthropic to leave out the blocks that no longer fit (`prefix_mismatch_behavior: "drop_block"`, with its beta header). It applies to adaptive thinking on the direct Anthropic path and changes nothing with thinking off or on a manual budget. It never switches thinking on: without a thinking parameter only the models that think by default get it (`AIModel.thinks_by_default`). Streams name the refusal too. Without it every request is the same as before.
 
 ## 3.65.0 - 2026-12-25
 

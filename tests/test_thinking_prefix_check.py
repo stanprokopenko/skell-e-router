@@ -16,6 +16,7 @@ except ImportError:
     import httpx
 
 from skell_e_router import RouterError, anthropic_direct, ask_ai
+from skell_e_router.model_config import MODEL_CONFIG
 
 FABLE = "claude-fable-5-2"
 BETA = "thinking-binding-controls-2026-08-01"
@@ -73,6 +74,17 @@ def test_another_refusal_is_not_named(wire, message):
     assert "thinking_prefix_mismatch" not in caught.value.details
 
 
+def test_a_stream_names_the_refusal_too(wire):
+    """The request leaves when the caller enters the stream, after ask_ai returned."""
+    wire.refuse = REFUSAL
+    stream = ask(reasoning_effort="low", stream=True)
+    with pytest.raises(RouterError) as caught:
+        with stream:
+            pass
+    assert caught.value.details["thinking_prefix_mismatch"] is True
+    assert SECRET not in repr(caught.value.details) + str(caught.value)
+
+
 def test_the_setting_goes_out_with_its_beta(wire):
     ask(reasoning_effort="low", drop_mismatched_thinking=True)
     assert wire.sent[0]["thinking"] == DROP
@@ -81,9 +93,41 @@ def test_the_setting_goes_out_with_its_beta(wire):
     assert wire.headers == [BETA]
 
 
-def test_the_setting_needs_no_thinking_parameter(wire):
-    ask(drop_mismatched_thinking=True)
+THINKS_BY_DEFAULT = [
+    "claude-opus-5-6", "claude-opus-5-5", "claude-opus-5", "claude-fable-5-2", "claude-fable-5-1", "claude-fable-5",
+    "claude-sonnet-5-6", "claude-sonnet-5-5", "claude-sonnet-5", "claude-haiku-5-5"]
+THINKS_WHEN_ASKED = [
+    "claude-opus-4-8", "claude-opus-4-7", "claude-opus-4-6", "claude-opus-4-5", "claude-sonnet-4-6",
+    "claude-haiku-4-5"]
+
+
+def test_every_claude_model_is_in_one_of_the_two_lists():
+    claude = {alias for alias, model in MODEL_CONFIG.items() if model.is_anthropic and "/" not in alias}
+    assert claude == {*THINKS_BY_DEFAULT, *THINKS_WHEN_ASKED}
+
+
+@pytest.mark.parametrize("alias", THINKS_BY_DEFAULT)
+def test_a_model_that_thinks_by_default_needs_no_thinking_parameter(wire, alias):
+    ask(alias, drop_mismatched_thinking=True)
     assert wire.sent[0]["thinking"] == DROP
+    assert wire.headers == [BETA]
+
+
+@pytest.mark.parametrize("alias", THINKS_WHEN_ASKED)
+def test_the_setting_never_switches_thinking_on(wire, alias):
+    ask(alias)
+    ask(alias, drop_mismatched_thinking=True)
+    assert "thinking" not in wire.sent[0]
+    assert wire.sent[0] == wire.sent[1]
+    assert wire.headers == [None, None]
+
+
+def test_betas_of_a_wrong_type_with_the_setting_are_the_callers_error(wire):
+    for betas in (7, True, b"one", ["one", 7]):
+        with pytest.raises(RouterError) as caught:
+            ask(betas=betas, drop_mismatched_thinking=True)
+        assert caught.value.code == "INVALID_PARAM"
+    assert not wire.sent
 
 
 def test_the_callers_betas_and_thinking_stay_as_they_are(wire):
