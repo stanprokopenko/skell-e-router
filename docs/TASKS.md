@@ -192,7 +192,7 @@
 
 - [x] **Delete the ten deprecated aliases** — done 2026-09-25 (v3.34.0) on Stan's call; the six xAI grok ids and four Nemotron ids are removed outright, and skell-e-web is being repointed in parallel (super-fast default becomes gpt-6-luna).
 - [x] **Removed `o1`, `o3`, `gpt-5`, `gpt-5-mini` and `gpt-5-nano`** on 2026-12-22, unreleased. OpenAI's model list has none of them and a direct call to each returns 404. Repointed the same day: skell-e-scripter's picker (`o1` to `gpt-5.6-sol`) and the skell-e Slack bot's `/o1`, `/o3` and `/v5` tags (to `gpt-5.6-sol`). Benchmark's `config.yaml` dropped all five and keeps their stored results. skell-e-web already maps the old names to newer models. Solar Sailer names `gpt-5` only in its frozen legacy scripts (`main.py`, `modules/`), which do not use the router; its editor does not use any of the five.
-- [ ] Solar Sailer pins 3.64.0, which is behind `main` since this removal. Regenerate both of its router locks once, before its next installer.
+- [x] Solar Sailer moved past this removal with its `3.64.0+solar2` build.
 - [ ] 2026-12-22: OpenAI shuts down `gpt-5.4-nano` and `gpt-5.3-codex` on 2027-04-01 (named replacements `gpt-6-luna` and `gpt-6.2-sol`). They are registered at `skell_e_router/model_config.py:229` and `skell_e_router/model_config.py:236`. Remove them before that date.
 - [ ] **Before 2027-05-07: drop `gemini-3.1-flash-lite`** — Google shutdown date; replacement gemini-3.5-flash-lite. skell-e-web's RAG subagent and routing-classifier fallback, solar-sailer's editor config and beverly-bica's OCR tool all pin it.
 - [ ] **Watch `gemini-3-flash-preview`** — no date yet, but Google already names gemini-3.6-flash as its replacement.
