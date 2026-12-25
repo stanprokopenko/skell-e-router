@@ -141,6 +141,51 @@ def test_no_more_breakpoints_than_the_provider_writes(captured_bodies):
     assert [block["text"] for block in _marked(body)] == ["3", "4", "5"]
 
 
+def test_a_breakpoint_the_caller_wrote_counts_as_a_marker(captured_bodies):
+    """Five would leave otherwise. The newest three stay, and an assistant's text never carries one."""
+    own = {"mode": "explicit", "ttl": "12h"}
+    messages = [{"role": "user", "content": [{"type": "text", "text": str(n), **(
+        {"prompt_cache_breakpoint": own} if n < 3 else {"cache_control": CC})}]} for n in range(5)]
+    messages.insert(4, {"role": "assistant", "content": [
+        {"type": "text", "text": "ok", "prompt_cache_breakpoint": own}]})
+    before = copy.deepcopy(messages)
+    _, body = _send(captured_bodies, "gpt-6-luna", messages)
+    assert [(block["text"], block["prompt_cache_breakpoint"]) for block in _marked(body)] == [
+        ("2", own), ("3", EXPLICIT), ("4", EXPLICIT)]
+    assert messages == before
+
+
+def test_a_marker_on_audio_or_empty_text_moves_back_to_a_block_that_takes_one(captured_bodies):
+    audio = {"type": "input_audio", "input_audio": {"data": "UklGRg==", "format": "wav"}}
+    messages = [
+        {"role": "user", "content": [{"type": "text", "text": "listen"}, {**audio, "cache_control": CC}]},
+        {"role": "user", "cache_control": CC, "content": [
+            {"type": "text", "text": "read"}, {"type": "text", "text": ""}]},
+        {"role": "user", "content": [{**audio, "cache_control": CC}]},  # nothing to move to: no slot used
+        {"role": "user", "content": [{"type": "text", "text": "", "cache_control": CC}]},
+    ]
+    _, body = _send(captured_bodies, "gpt-6.3-astra", messages)
+    assert [block["text"] for block in _marked(body)] == ["listen", "read"]
+    assert "cache_control" not in str(body["input"])
+    assert sum(block.get("type") == "input_audio" for block in _blocks(body)) == 2
+
+
+@pytest.mark.parametrize("alias", ["gpt-5.4-mini", "gpt-5.5"])
+@pytest.mark.parametrize("tools", [True, False], ids=["responses", "chat"])
+def test_an_unsupported_model_gets_no_breakpoint_from_a_marked_block(captured_bodies, alias, tools):
+    """LiteLLM 1.114 can write breakpoints itself. It must not for these models."""
+    messages = [{"role": "user", "content": [{"type": "text", "text": "How many?", "cache_control": CC}]},
+                _call("c1"),
+                {"role": "tool", "tool_call_id": "c1", "content": [
+                    {"type": "text", "text": "42", "cache_control": CC}]},
+                {"role": "user", "content": "note"}]
+    ask_ai(alias, messages, config=_DUMMY_KEYS,
+           **({"tools": _LOOKUP_TOOL, "reasoning_effort": "low"} if tools else {}))
+    path, body = captured_bodies[-1]
+    assert path.endswith("/responses" if tools else "/chat/completions")
+    assert "cache" not in str(body.get("input") or body["messages"])
+
+
 def test_the_callers_messages_are_not_changed(captured_bodies):
     messages = _history()
     before = copy.deepcopy(messages)

@@ -124,38 +124,66 @@ def _check_part_shape(item) -> None:
         raise RouterError(code="INVALID_INPUT", message="Expected text or a content part dictionary.")
 
 
+_BREAKPOINT = "prompt_cache_breakpoint"
+_TEXT_BLOCK_TYPES = {"text", "input_text"}
+_BREAKPOINT_BLOCK_TYPES = _TEXT_BLOCK_TYPES | {"image_url", "input_image", "file", "input_file"}
+
+
+def _takes_breakpoint(block) -> bool:
+    """Text that is not empty, a picture or a file. Audio takes no breakpoint."""
+    if not isinstance(block, dict) or block.get("type") not in _BREAKPOINT_BLOCK_TYPES:
+        return False
+    return block["type"] not in _TEXT_BLOCK_TYPES or bool(block.get("text"))
+
+
 def _mark_cache_breakpoints(messages: list[dict]) -> list[dict]:
     """Move callers' ``cache_control`` markers onto OpenAI's own block key.
 
     A marker sits on a content block, or on the message itself for a tool
-    result with plain text (the skell-e-agent CachePoint contract). Only user
-    and tool messages become input blocks, the one place OpenAI takes a
-    breakpoint. The newest ``MAX_CACHE_BREAKPOINTS`` markers are kept. OpenAI
-    has no one-hour lifetime, so a ``ttl`` is ignored and its default of 30
-    minutes applies. Every other marker is taken off: LiteLLM 1.114 turns
-    each one it finds into a breakpoint, without a limit. The caller's
-    messages are never changed.
+    result with plain text (the skell-e-agent CachePoint contract). The router
+    marks user and tool messages only. A marker on a block that takes no
+    breakpoint (audio, empty text) moves back to the nearest block of the same
+    message that does, and is dropped when there is none. A
+    ``prompt_cache_breakpoint`` the caller wrote on such a message counts as a
+    marker. The newest ``MAX_CACHE_BREAKPOINTS`` are kept. OpenAI has no
+    one-hour lifetime, so a ``ttl`` is ignored and its default of 30 minutes
+    applies. Every other marker is taken off: LiteLLM 1.114 turns each one it
+    finds into a breakpoint, without a limit. The caller's messages are never
+    changed.
     """
     out = without_cache_control(messages)
     left = MAX_CACHE_BREAKPOINTS
     for index in range(len(messages) - 1, -1, -1):
         message = messages[index]
-        if left == 0 or message.get("role") not in ("user", "tool"):
+        if message.get("role") not in ("user", "tool"):
             continue
         content = message.get("content")
         blocks = [{"type": "text", "text": content}] if isinstance(content, str) and content else content
         if not isinstance(blocks, list) or not blocks:
             continue
-        marked = {i for i, block in enumerate(blocks) if isinstance(block, dict) and block.get("cache_control")}
-        if message.get("cache_control") and isinstance(blocks[-1], dict):
-            marked.add(len(blocks) - 1)
-        kept = sorted(marked)[-left:]
-        if kept:
-            left -= len(kept)
-            clean = out[index]["content"] if isinstance(content, list) else blocks
-            out[index] = {**out[index], "content": [
-                {**block, "prompt_cache_breakpoint": {"mode": "explicit"}} if i in kept else block
-                for i, block in enumerate(clean)]}
+        asked = {i for i, block in enumerate(blocks)
+                 if isinstance(block, dict) and (block.get("cache_control") or _BREAKPOINT in block)}
+        if message.get("cache_control"):
+            asked.add(len(blocks) - 1)
+        landed = {}
+        for i in sorted(asked):
+            target = next((j for j in range(i, -1, -1) if _takes_breakpoint(blocks[j])), None)
+            if target is not None:
+                own = blocks[i].get(_BREAKPOINT) if target == i else None
+                landed[target] = own if isinstance(own, dict) else {"mode": "explicit"}
+        kept = sorted(landed)[-left:] if left else []
+        left -= len(kept)
+        if not kept and not any(isinstance(block, dict) and _BREAKPOINT in block for block in blocks):
+            continue
+        clean = out[index]["content"] if isinstance(content, list) else blocks
+        marked = []
+        for i, block in enumerate(clean):
+            if isinstance(block, dict):
+                block = {key: value for key, value in block.items() if key != _BREAKPOINT}
+                if i in kept:
+                    block[_BREAKPOINT] = landed[i]
+            marked.append(block)
+        out[index] = {**out[index], "content": marked}
     return out
 
 
@@ -199,7 +227,7 @@ class _ResponsesHandler(LiteLLMResponsesTransformationHandler):
                 breakpoint_ = item.get("prompt_cache_breakpoint")
                 item = {key: value for key, value in item.items() if key != "prompt_cache_breakpoint"}
             converted = super()._convert_content_to_responses_format([item], role, *args, **kwargs)
-            if breakpoint_ and converted:
+            if breakpoint_ and converted and role != "assistant":  # input blocks only
                 converted[-1] = {**converted[-1], "prompt_cache_breakpoint": breakpoint_}
             result.extend(converted)
         return result

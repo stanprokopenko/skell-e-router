@@ -260,7 +260,7 @@ Every OpenAI request that reaches `/v1/responses`, through these aliases, LiteLL
 
 `gpt-6.1-terra` (released October 26, 2026) shares that bridge and the same context and output limits. It accepts `none`, `low`, `medium`, `high`, `xhigh`, and `max`, with `medium` as the default. Authoritative rates are $1 input, $0.05 cache reads, and $5 output per million tokens, with the same 272,000-token long-context surcharge as Sol. Cache writes cost $1.25 per million. See the [model reference](https://developers.openai.com/api/docs/models/gpt-6.1-terra).
 
-GPT-6.1 Sol's authoritative rates are $2 input, $0.10 cache reads, and $10 output per million tokens. Above 272,000 input tokens, the router applies 2x input and cache rates and 1.5x output rates to the whole request. Optional registry pricing keys `long_context_threshold`, `long_context_input_multiplier`, and `long_context_output_multiplier` control this calculation. From GPT-5.6 on, OpenAI bills tokens it saves to its cache at 1.25x the input rate. The registry key `cache_write` holds that rate, and `AIResponse.cost` applies it to `cache_write_tokens`. For GPT-6.1 Sol it is $2.50 per million. See the [model reference](https://developers.openai.com/api/docs/models/gpt-6.1-sol) and [pricing](https://developers.openai.com/api/docs/pricing).
+GPT-6.1 Sol's authoritative rates are $2 input, $0.10 cache reads, and $10 output per million tokens. Above 272,000 input tokens, the router applies 2x input and cache rates and 1.5x output rates to the whole request. Optional registry pricing keys `long_context_threshold`, `long_context_input_multiplier`, and `long_context_output_multiplier` control this calculation. From GPT-5.6 on, OpenAI bills tokens it saves to its cache at 1.25x the input rate. The registry key `cache_write` holds that rate, and `AIResponse.cost` applies it to `cache_write_tokens`. A write with OpenAI's 12-hour lifetime costs 2.5x input and is counted at the same 1.25x; the router never asks for that lifetime itself. For GPT-6.1 Sol it is $2.50 per million. See the [model reference](https://developers.openai.com/api/docs/models/gpt-6.1-sol) and [pricing](https://developers.openai.com/api/docs/pricing).
 
 By default, `ask_ai()` returns just the response content string for backwards compatibility. To get full response metadata, use `rich_response=True`:
 
@@ -1320,7 +1320,8 @@ response = ask_ai("claude-haiku-4-5", prompt, system_message, enable_caching=Tru
 **OpenAI, GPT-5.6 and later.** OpenAI caches without `enable_caching`, but it saves the prefix at the end of the newest message only. If your requests end with text that the next request does not repeat (a reminder, the time), nothing behind the system prompt is ever read back. Put `cache_control` on the last block that does repeat, or on the tool message itself, and the router sends it as OpenAI's `prompt_cache_breakpoint`:
 
 - Models with `supports_cache_breakpoints=True` in the registry, on the Responses route. For every other OpenAI model the marker is ignored, because GPT-5.4 and earlier answer it with a 400.
-- User and tool messages only. The newest three markers are sent: OpenAI saves four prefixes per request and its automatic one takes a slot.
+- User and tool messages only. The newest three markers are sent: OpenAI saves four prefixes per request and its automatic one takes a slot. A `prompt_cache_breakpoint` you write on such a message yourself counts as one of the three.
+- A marker on audio or on an empty text moves back to the nearest text, picture or file block of the same message. With none there, it is dropped.
 - A `ttl` is ignored. OpenAI keeps a prefix for at least 30 minutes.
 
 ### Function Calling (Tools)
