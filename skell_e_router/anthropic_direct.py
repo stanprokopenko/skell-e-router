@@ -124,6 +124,10 @@ _THINKING_BLOCK_TYPES = ("thinking", "redacted_thinking")
 THINKING_BINDING_BETA = "thinking-binding-controls-2026-08-01"
 _BOUND_ELSEWHERE = "bound to a different conversation"
 
+# Tools added, replaced or withdrawn by a message in the middle of a conversation.
+# https://platform.claude.com/docs/en/build-with-claude/mid-conversation-system-messages
+INLINE_TOOLS_BETA = "inline-tools-2026-09-15"
+
 
 def is_thinking_prefix_mismatch(exc: Exception) -> bool:
     """Whether Claude refused a thinking block because something in front of it changed."""
@@ -305,6 +309,17 @@ def _tool_result_block(msg: dict) -> dict:
     return block
 
 
+def _tool_definition(tool: dict) -> dict:
+    """OpenAI function tool -> Anthropic tool: the ``parameters`` key becomes ``input_schema``."""
+    fn = tool["function"]
+    definition = {"name": fn["name"]}
+    if "description" in fn:
+        definition["description"] = fn["description"]
+    if "parameters" in fn:
+        definition["input_schema"] = fn["parameters"]
+    return definition
+
+
 def _convert_messages_for_anthropic(messages: list[dict]) -> tuple[str | None, list[dict]]:
     """Convert OpenAI-format messages to Anthropic format.
 
@@ -337,6 +352,17 @@ def _convert_messages_for_anthropic(messages: list[dict]) -> tuple[str | None, l
             elif content is not None:
                 raise _invalid_content(
                     f"System message content must be a string or a list of text parts, got {type(content).__name__}.")
+            continue
+
+        # Tools changed from here on (checked in utils._check_tool_changes)
+        if role == "tool_changes":
+            converted.append({"role": "system", "content": [
+                *({"type": "tool_addition",
+                   "tool": {"type": "tool_definition", "definition": _tool_definition(tool)}}
+                  for tool in msg.get("add") or []),
+                *({"type": "tool_removal", "tool": {"type": "tool_reference", "name": name}}
+                  for name in msg.get("remove") or []),
+            ]})
             continue
 
         # OpenAI tool result -> tool_result block in a user message
@@ -474,8 +500,10 @@ def _apply_cache_control(system_prompt: str | None, messages: list[dict]) -> tup
     return system_prompt, messages
 
 
-def _build_create_params(ai_model, kwargs: dict) -> tuple[dict, dict | None]:
+def _build_create_params(ai_model, kwargs: dict, tool_changes: bool = False) -> tuple[dict, dict | None]:
     """Convert router kwargs to Anthropic messages.create params.
+
+    ``tool_changes``: the messages change the tools on the way, which needs a beta header.
 
     Returns (params, extra_headers).
     """
@@ -564,13 +592,7 @@ def _build_create_params(ai_model, kwargs: dict) -> tuple[dict, dict | None]:
         anthropic_tools = []
         for tool_def in kwargs["tools"]:
             if isinstance(tool_def, dict) and tool_def.get("type") == "function":
-                fn = tool_def["function"]
-                tool = {"name": fn["name"]}
-                if "description" in fn:
-                    tool["description"] = fn["description"]
-                if "parameters" in fn:
-                    tool["input_schema"] = fn["parameters"]
-                anthropic_tools.append(tool)
+                anthropic_tools.append(_tool_definition(tool_def))
         if anthropic_tools:
             params["tools"] = anthropic_tools
 
@@ -620,6 +642,8 @@ def _build_create_params(ai_model, kwargs: dict) -> tuple[dict, dict | None]:
         if thinking.get("type") == "adaptive":
             params["thinking"] = {**thinking, "block_binding": {"prefix_mismatch_behavior": "drop_block"}}
             betas = [*betas, THINKING_BINDING_BETA]
+    if tool_changes and INLINE_TOOLS_BETA not in betas:
+        betas = [*betas, INLINE_TOOLS_BETA]
     if betas:
         extra_headers = {"anthropic-beta": ",".join(betas)}
 

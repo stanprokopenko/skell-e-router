@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+**Added:** a `{"role": "tool_changes", "add": [...], "remove": [...]}` message changes the tools in the middle of a conversation, and everything in front of it is still read from the cache. On Claude it becomes a `system` message with `tool_addition` and `tool_removal` blocks and its beta header, on OpenAI an `additional_tools` item (OpenAI cannot withdraw a tool). `AIModel.supports_late_tools` names the models: Claude Opus 4.8 and later, Fable 5 and later, Sonnet 5.5 and later, Haiku 5.5, and the GPT-6 models. Any other model, `direct_sdk=False` on Claude and a wrong place raise `INVALID_INPUT` before anything is sent. A request without such a message is the same as before.
+
 ## 3.66.0 - 2026-12-25
 
 **Added:** newer Claude models sign each thinking block over the system prompt, the tools and every message in front of it. When one of those changed, `claude-fable-5-2` and `claude-opus-5-6` answer 400, and Anthropic does not promise that the 5.5 models never will. The router now names that refusal: `RouterError.details["thinking_prefix_mismatch"]` is True, still without any provider text. `ask_ai(..., drop_mismatched_thinking=True)` asks Anthropic to leave out the blocks that no longer fit (`prefix_mismatch_behavior: "drop_block"`, with its beta header). It applies to adaptive thinking on the direct Anthropic path and changes nothing with thinking off or on a manual budget. Without it every request is the same as before.

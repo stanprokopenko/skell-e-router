@@ -418,3 +418,25 @@ response = ask_ai(
 ### Claude thinking after a changed history
 
 Newer Claude models refuse a replayed `reasoning_state` when anything in front of it changed since: the system prompt, a tool, an earlier message. The error is a `RouterError` with `details["thinking_prefix_mismatch"]` set to True. Keep the history append-only if you can. If you cannot, send the request again with `drop_mismatched_thinking=True`, and keep sending it for that conversation. Claude then works without the thinking that no longer fits. Do not set it on every call, because it hides a change your code makes. See Anthropic's [guide](https://platform.claude.com/docs/en/build-with-claude/preserved-thinking/fix-bound-to-a-different-conversation).
+
+### Tools changed in the middle of a conversation
+
+A change in `tools=` makes the provider read the whole conversation at full price again, because the tools stand at its very start. A `tool_changes` message changes them from its own place on, and everything in front of it is still read from the cache:
+
+```python
+messages = [
+    {"role": "user", "content": "How long is the timeline?"},
+    {"role": "tool_changes", "add": [full_text_of_trim], "remove": ["open_manuals"]},
+    {"role": "assistant", "content": "71 minutes."},
+    {"role": "user", "content": "Trim the last clip."},
+]
+ask_ai("claude-opus-5-5", messages, tools=tools, enable_caching=True)
+```
+
+`add` takes the same entries as `tools=`. An entry with the name of an earlier tool replaces it. `remove` takes names. Keep `tools=` and the place of the message the same in every later request.
+
+- **Models.** Those with `AIModel.supports_late_tools`. Any other model raises `RouterError("INVALID_INPUT")` before anything is sent, and so does `direct_sdk=False` on Claude.
+- **Place.** Behind a user or tool message, and in front of an assistant message or at the end. These are Anthropic's rules. The router applies them to OpenAI too, so a conversation can change its model.
+- **OpenAI cannot withdraw a tool.** One named in `remove` can still be called there, so your code has to answer that call.
+- **Cache marker on Claude.** Put a `cache_control` marker on the message in front of the change. Anthropic looks back 20 blocks from a marker, and every added or withdrawn tool is one block.
+- **Thinking on Claude.** A `reasoning_state` made before the change came in does not fit any more, see above. Leave it out of the assistant message right behind the change, or send `drop_mismatched_thinking=True`.
