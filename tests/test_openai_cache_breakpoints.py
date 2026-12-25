@@ -8,6 +8,7 @@ front of that text. Every test here reads the JSON body that would leave.
 
 import copy
 
+import httpx
 import pytest
 
 from skell_e_router import ask_ai
@@ -151,3 +152,24 @@ def test_chat_completions_requests_carry_no_marker(captured_bodies):
     marked[2]["cache_control"] = CC
     ask_ai("gpt-5.6-luna", marked, config=_DUMMY_KEYS)
     assert captured_bodies[-1] == (path, plain)
+
+
+@pytest.mark.parametrize("alias,expected", [
+    # 1,000 plain, 100,000 read, 20,000 written, 1,000 out, at OpenAI's prices.
+    ("gpt-6-luna", (1_000 * 0.10 + 100_000 * 0.01 + 20_000 * 0.125 + 1_000 * 0.50) / 1e6),
+    ("gpt-6.1-sol", (1_000 * 2 + 100_000 * 0.10 + 20_000 * 2.5 + 1_000 * 10) / 1e6),
+])
+def test_cost_from_openais_own_usage_block(captured_bodies, monkeypatch, alias, expected):
+    """OpenAI's field names have to survive LiteLLM's conversion on every supported version."""
+    def send(client, request, **kwargs):
+        return httpx.Response(200, request=request, json={
+            "id": "resp_test", "object": "response", "created_at": 1, "status": "completed", "model": alias,
+            "output": [{"id": "msg_test", "type": "message", "status": "completed", "role": "assistant",
+                        "content": [{"type": "output_text", "text": "OK", "annotations": []}]}],
+            "usage": {"input_tokens": 121_000, "output_tokens": 1_000, "total_tokens": 122_000,
+                      "input_tokens_details": {"cached_tokens": 100_000, "cache_write_tokens": 20_000}}})
+
+    monkeypatch.setattr(httpx.Client, "send", send)
+    response = ask_ai(alias, "hi", config=_DUMMY_KEYS, rich_response=True)
+    assert (response.cache_read_tokens, response.cache_write_tokens) == (100_000, 20_000)
+    assert response.cost == pytest.approx(expected)

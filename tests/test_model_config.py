@@ -557,7 +557,9 @@ class TestModelConfig:
         assert "temperature" not in model.supported_params
         assert "top_p" not in model.supported_params
         assert model.accepted_reasoning_efforts == {"low", "medium", "high", "xhigh", "max"}
-        assert model.pricing == {"input": 10.00, "cached_input": 1.00, "output": 50.00}
+        assert model.pricing == {"input": 10.00, "cached_input": 1.00, "cache_write": 12.50, "output": 50.00,
+                                 "long_context_threshold": 272_000, "long_context_input_multiplier": 2.0,
+                                 "long_context_output_multiplier": 1.5}
         assert model.use_responses_api is True
         assert model.authoritative_pricing is True
 
@@ -572,7 +574,7 @@ class TestModelConfig:
         assert "temperature" not in model.supported_params
         assert "top_p" not in model.supported_params
         assert model.accepted_reasoning_efforts == {"low", "medium", "high", "xhigh", "max"}
-        assert model.pricing == {"input": 8.00, "cached_input": 0.40, "output": 40.00,
+        assert model.pricing == {"input": 8.00, "cached_input": 0.40, "cache_write": 10.00, "output": 40.00,
                                  "long_context_threshold": 272_000, "long_context_input_multiplier": 2.0,
                                  "long_context_output_multiplier": 1.5}
         assert model.max_output_tokens == 128_000
@@ -589,7 +591,7 @@ class TestModelConfig:
         assert "temperature" not in model.supported_params
         assert "top_p" not in model.supported_params
         assert model.accepted_reasoning_efforts == {"low", "medium", "high", "xhigh", "max"}
-        assert model.pricing == {"input": 2.00, "cached_input": 0.10, "output": 10.00,
+        assert model.pricing == {"input": 2.00, "cached_input": 0.10, "cache_write": 2.50, "output": 10.00,
                                  "long_context_threshold": 272_000, "long_context_input_multiplier": 2.0,
                                  "long_context_output_multiplier": 1.5}
         assert model.max_output_tokens == 128_000
@@ -606,7 +608,7 @@ class TestModelConfig:
         assert "temperature" not in model.supported_params
         assert "top_p" not in model.supported_params
         assert model.accepted_reasoning_efforts == {"none", "low", "medium", "high", "xhigh", "max"}
-        assert model.pricing == {"input": 1.00, "cached_input": 0.05, "output": 5.00,
+        assert model.pricing == {"input": 1.00, "cached_input": 0.05, "cache_write": 1.25, "output": 5.00,
                                  "long_context_threshold": 272_000, "long_context_input_multiplier": 2.0,
                                  "long_context_output_multiplier": 1.5}
         assert model.max_output_tokens == 128_000
@@ -614,8 +616,8 @@ class TestModelConfig:
         assert model.authoritative_pricing is True
 
     @pytest.mark.parametrize("alias,pricing", [
-        ("gpt-6-sol", {"input": 2.00, "cached_input": 0.20, "output": 10.00}),
-        ("gpt-6-luna", {"input": 0.10, "cached_input": 0.01, "output": 0.50}),
+        ("gpt-6-sol", {"input": 2.00, "cached_input": 0.20, "cache_write": 2.50, "output": 10.00}),
+        ("gpt-6-luna", {"input": 0.10, "cached_input": 0.01, "cache_write": 0.125, "output": 0.50}),
     ])
     def test_gpt_6_sol_luna_config(self, alias, pricing):
         model = MODEL_CONFIG[alias]
@@ -627,7 +629,8 @@ class TestModelConfig:
         assert "temperature" not in model.supported_params
         assert "top_p" not in model.supported_params
         assert model.accepted_reasoning_efforts == {"none", "low", "medium", "high", "xhigh", "max"}
-        assert model.pricing == pricing
+        assert model.pricing == {**pricing, "long_context_threshold": 272_000,
+                                 "long_context_input_multiplier": 2.0, "long_context_output_multiplier": 1.5}
         assert model.use_responses_api is True
         assert model.authoritative_pricing is True
 

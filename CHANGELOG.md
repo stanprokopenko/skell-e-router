@@ -8,6 +8,8 @@
 
 **Added:** a caller's `cache_control` marker on a user or tool message now reaches OpenAI as `prompt_cache_breakpoint` on GPT-5.6 and later (`AIModel.supports_cache_breakpoints`). Before, it was dropped. From GPT-5.6 on, OpenAI saves the prefix at the end of the newest message only, so an agent that ends each request with a throwaway reminder paid for its whole conversation again every time. Requests without a marker, and requests to models without the flag, are unchanged.
 
+**Fixed:** `AIResponse.cost` was too low for the GPT-6 family. Tokens OpenAI saves to its cache cost 1.25x the input rate and were counted at 1x. The new pricing key `cache_write` holds that rate. `gpt-6-astra`, `gpt-6-sol` and `gpt-6-luna` also had no surcharge above 272,000 input tokens (2x input and cache, 1.5x output). The GPT-5.6 models are priced by LiteLLM, which already counted both.
+
 ## 3.64.0 - 2026-12-22
 
 This is the first release from `main` since 3.63.0. It includes everything listed under 3.63.1, which only went out inside Solar Sailer's `3.63.1+solar1` to `+solar3` wheels. Those wheels have none of the changes in this section.

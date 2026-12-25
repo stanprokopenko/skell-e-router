@@ -921,14 +921,24 @@ def _print_request_details(messages: list[dict], kwargs: dict, model_name: str, 
         print(f"\nASKING AI ({model_name})...\n\n")
 
 
+def _cache_write_tokens(usage) -> int | None:
+    """Prompt tokens the provider billed for saving to its cache, None when not reported."""
+    details = getattr(usage, 'prompt_tokens_details', None)
+    for source, name in ((details, 'cache_creation_tokens'), (usage, 'cache_creation_input_tokens')):
+        value = getattr(source, name, None)
+        if isinstance(value, int) and value >= 0:
+            return value
+    return None
+
+
 def _compute_response_cost(response, ai_model=None) -> float | None:
     """Compute USD cost for a LiteLLM completion response.
 
     Models marked with authoritative router pricing use their configured rates
     first so a stale LiteLLM cost map cannot under-report spend. Other models
     use litellm.completion_cost(), with configured pricing as the fallback when
-    LiteLLM cannot price the response. Cached input tokens are billed at the
-    configured cached-input rate when one exists.
+    LiteLLM cannot price the response. Cached input tokens and tokens written
+    to the cache are billed at their configured rates when those exist.
     """
     pricing = getattr(ai_model, 'pricing', None) if ai_model is not None else None
 
@@ -947,12 +957,16 @@ def _compute_response_cost(response, ai_model=None) -> float | None:
             cached_tokens = 0
         cached_tokens = min(cached_tokens, prompt_tokens)
 
+        written_tokens = min(_cache_write_tokens(usage) or 0, prompt_tokens - cached_tokens)
+
         cached_rate = pricing.get("cached_input", pricing["input"])
+        write_rate = pricing.get("cache_write", pricing["input"])
         threshold = pricing.get("long_context_threshold")
         long_context = threshold is not None and prompt_tokens > threshold
         input_multiplier = pricing.get("long_context_input_multiplier", 1.0) if long_context else 1.0
         output_multiplier = pricing.get("long_context_output_multiplier", 1.0) if long_context else 1.0
-        return (((prompt_tokens - cached_tokens) * pricing["input"] + cached_tokens * cached_rate)
+        return (((prompt_tokens - cached_tokens - written_tokens) * pricing["input"]
+                 + cached_tokens * cached_rate + written_tokens * write_rate)
                 * input_multiplier / 1_000_000 +
                 completion_tokens * pricing["output"] * output_multiplier / 1_000_000)
 
@@ -1545,11 +1559,7 @@ def _build_ai_response(
     cache_read_tokens = getattr(prompt_details, 'cached_tokens', None) if prompt_details is not None else None
     if not isinstance(cache_read_tokens, int):
         cache_read_tokens = None
-    cache_write_tokens = getattr(prompt_details, 'cache_creation_tokens', None)
-    if not isinstance(cache_write_tokens, int):
-        cache_write_tokens = getattr(usage, 'cache_creation_input_tokens', None)
-    if not isinstance(cache_write_tokens, int):
-        cache_write_tokens = None
+    cache_write_tokens = _cache_write_tokens(usage)
 
     # Compute cost safely (LiteLLM cost map, else router-level pricing fallback)
     computed_cost = _compute_response_cost(response, ai_model)

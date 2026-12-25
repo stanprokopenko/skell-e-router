@@ -1336,13 +1336,13 @@ class TestComputeResponseCost:
 
     def test_authoritative_router_pricing_wins_over_stale_litellm_cost(self):
         mock_resp = make_litellm_response(
-            prompt_tokens=1_000_000, completion_tokens=1_000_000, total_tokens=2_000_000,
+            prompt_tokens=200_000, completion_tokens=1_000_000, total_tokens=1_200_000,
         )
         model = MODEL_CONFIG["gpt-6-astra"]
         with patch("skell_e_router.utils.litellm") as mock_litellm:
             mock_litellm.completion_cost.return_value = 30.0
             cost = _compute_response_cost(mock_resp, model)
-        assert cost == pytest.approx(60.0)
+        assert cost == pytest.approx(52.0)
         mock_litellm.completion_cost.assert_not_called()
 
     def test_fallback_computes_from_router_pricing(self):
@@ -1357,6 +1357,7 @@ class TestComputeResponseCost:
     @pytest.mark.parametrize("alias,input_rate,cached_rate,output_rate", [
         ("gpt-6.1-sol", 2.0, 0.10, 10.0), ("gpt-6.1-terra", 1.0, 0.05, 5.0),
         ("gpt-6.3-astra", 8.0, 0.40, 40.0), ("gpt-6.2-astra", 8.0, 0.40, 40.0),
+        ("gpt-6-astra", 10.0, 1.00, 50.0), ("gpt-6-sol", 2.0, 0.20, 10.0), ("gpt-6-luna", 0.1, 0.01, 0.5),
     ])
     @pytest.mark.parametrize("prompt_tokens,input_multiplier,output_multiplier", [
         (272_000, 1.0, 1.0), (272_001, 2.0, 1.5),
@@ -1365,9 +1366,12 @@ class TestComputeResponseCost:
                                           prompt_tokens, input_multiplier, output_multiplier):
         response = make_litellm_response(prompt_tokens=prompt_tokens, completion_tokens=1000)
         response.usage.prompt_tokens_details.cached_tokens = 100_000
+        response.usage.prompt_tokens_details.cache_creation_tokens = 150_000
         with patch("skell_e_router.utils.litellm") as mock_litellm:
             cost = _compute_response_cost(response, MODEL_CONFIG[alias])
-        expected = (((prompt_tokens - 100_000) * input_rate + 100_000 * cached_rate) * input_multiplier
+        # OpenAI bills every token once: read from the cache, saved to it at 1.25x, or plain.
+        expected = (((prompt_tokens - 250_000) * input_rate + 100_000 * cached_rate
+                     + 150_000 * input_rate * 1.25) * input_multiplier
                     + 1000 * output_rate * output_multiplier) / 1_000_000
         assert cost == pytest.approx(expected)
         mock_litellm.completion_cost.assert_not_called()

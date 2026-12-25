@@ -15,7 +15,9 @@ class AIModel:
         # litellm.completion_cost() can't price the model (e.g., custom api_base
         # models routed via the generic "openai/" prefix). Keys: "input", "output",
         # optional "cached_input" (rate for tokens reported in
-        # usage.prompt_tokens_details.cached_tokens). Set this on every future
+        # usage.prompt_tokens_details.cached_tokens), optional "cache_write"
+        # (rate for tokens the provider bills for saving to its cache, the
+        # input rate when absent). Set this on every future
         # model that LiteLLM's cost map doesn't cover.
         self.pricing = pricing
         # Default request-body extras merged into every call (caller's extra_body
@@ -94,7 +96,7 @@ MODEL_CONFIG = {
         supports_thinking=True,
         supported_params={"reasoning_effort", "stream", "tools", "tool_choice", "max_tokens", "max_completion_tokens"},
         accepted_reasoning_efforts={"low", "medium", "high", "xhigh", "max"},
-        pricing={"input": 8.00, "cached_input": 0.40, "output": 40.00,
+        pricing={"input": 8.00, "cached_input": 0.40, "cache_write": 10.00, "output": 40.00,
                  "long_context_threshold": 272_000, "long_context_input_multiplier": 2.0,
                  "long_context_output_multiplier": 1.5},
         use_responses_api=True,
@@ -112,7 +114,7 @@ MODEL_CONFIG = {
         supports_thinking=True,
         supported_params={"reasoning_effort", "stream", "tools", "tool_choice", "max_tokens", "max_completion_tokens"},
         accepted_reasoning_efforts={"low", "medium", "high", "xhigh", "max"},
-        pricing={"input": 8.00, "cached_input": 0.40, "output": 40.00,
+        pricing={"input": 8.00, "cached_input": 0.40, "cache_write": 10.00, "output": 40.00,
                  "long_context_threshold": 272_000, "long_context_input_multiplier": 2.0,
                  "long_context_output_multiplier": 1.5},
         use_responses_api=True,
@@ -131,7 +133,7 @@ MODEL_CONFIG = {
         supports_thinking=True,
         supported_params={"reasoning_effort", "stream", "tools", "tool_choice", "max_tokens", "max_completion_tokens"},
         accepted_reasoning_efforts={"none", "low", "medium", "high", "xhigh", "max"},
-        pricing={"input": 1.00, "cached_input": 0.05, "output": 5.00,
+        pricing={"input": 1.00, "cached_input": 0.05, "cache_write": 1.25, "output": 5.00,
                  "long_context_threshold": 272_000, "long_context_input_multiplier": 2.0,
                  "long_context_output_multiplier": 1.5},
         use_responses_api=True,
@@ -147,7 +149,7 @@ MODEL_CONFIG = {
         supports_thinking=True,
         supported_params={"reasoning_effort", "stream", "tools", "tool_choice", "max_tokens", "max_completion_tokens"},
         accepted_reasoning_efforts={"low", "medium", "high", "xhigh", "max"},
-        pricing={"input": 2.00, "cached_input": 0.10, "output": 10.00,
+        pricing={"input": 2.00, "cached_input": 0.10, "cache_write": 2.50, "output": 10.00,
                  "long_context_threshold": 272_000, "long_context_input_multiplier": 2.0,
                  "long_context_output_multiplier": 1.5},
         use_responses_api=True,
@@ -165,7 +167,9 @@ MODEL_CONFIG = {
         supports_thinking=True,
         supported_params={"reasoning_effort", "stream", "tools", "tool_choice", "max_tokens", "max_completion_tokens"},
         accepted_reasoning_efforts={"low", "medium", "high", "xhigh", "max"},
-        pricing={"input": 10.00, "cached_input": 1.00, "output": 50.00},
+        pricing={"input": 10.00, "cached_input": 1.00, "cache_write": 12.50, "output": 50.00,
+                 "long_context_threshold": 272_000, "long_context_input_multiplier": 2.0,
+                 "long_context_output_multiplier": 1.5},
         use_responses_api=True,
         authoritative_pricing=True,
         supports_cache_breakpoints=True,
@@ -182,7 +186,9 @@ MODEL_CONFIG = {
         supports_thinking=True,
         supported_params={"reasoning_effort", "stream", "tools", "tool_choice", "max_tokens", "max_completion_tokens"},
         accepted_reasoning_efforts={"none", "low", "medium", "high", "xhigh", "max"},
-        pricing={"input": 2.00, "cached_input": 0.20, "output": 10.00},
+        pricing={"input": 2.00, "cached_input": 0.20, "cache_write": 2.50, "output": 10.00,
+                 "long_context_threshold": 272_000, "long_context_input_multiplier": 2.0,
+                 "long_context_output_multiplier": 1.5},
         use_responses_api=True,
         authoritative_pricing=True,
         supports_cache_breakpoints=True,
@@ -193,7 +199,9 @@ MODEL_CONFIG = {
         supports_thinking=True,
         supported_params={"reasoning_effort", "stream", "tools", "tool_choice", "max_tokens", "max_completion_tokens"},
         accepted_reasoning_efforts={"none", "low", "medium", "high", "xhigh", "max"},
-        pricing={"input": 0.10, "cached_input": 0.01, "output": 0.50},
+        pricing={"input": 0.10, "cached_input": 0.01, "cache_write": 0.125, "output": 0.50,
+                 "long_context_threshold": 272_000, "long_context_input_multiplier": 2.0,
+                 "long_context_output_multiplier": 1.5},
         use_responses_api=True,
         authoritative_pricing=True,
         supports_cache_breakpoints=True,
