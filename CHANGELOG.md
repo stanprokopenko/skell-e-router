@@ -1,5 +1,15 @@
 # Changelog
 
+## 3.65.1 - 2026-12-25
+
+**Fixed:** on Anthropic SDK 1.0 and later, `claude-haiku-4-5`, `claude-sonnet-4-6`, `claude-opus-4-5` and `claude-opus-4-6` failed with `PROVIDER_ERROR` "Provider request failed" on every call that set `temperature`, and on every call with thinking (`reasoning_effort`, `budget_tokens` or `thinking`), where the router sets the temperature to 1 itself. Nothing was sent. SDK 1.0 removed `temperature`, `top_p` and `top_k` from its methods, and SDK 2.0 moved to Anthropic's API version 2026-10-21, which refuses all three on every model. The router now sends them in a form every SDK takes, and names API version 2023-06-01 (`anthropic_direct.ANTHROPIC_API_VERSION`) on every direct Claude call, where these four models still accept them. A caller gets the temperature it asks for, as before. Other Claude models never took one, and the router still leaves it out for them.
+
+**Later:** the newer API version has no replacement for these settings. Once Anthropic retires 2023-06-01, these four models will answer at the default temperature of 1.0, so a call that uses `temperature=0` for steadier answers loses that. The calls keep working once the settings are taken out of those models' `supported_params`.
+
+**Changed:** the router requires `anthropic>=0.77.0,<3` (was `>=0.39.0`). The old minimum could not send `reasoning_effort` to a model with adaptive thinking, because `output_config` arrived in 0.77.0. SDK majors 1 and 2 each broke calls, so a new major now waits until the suite passes on it. The limit works when pip resolves dependencies. An install with `--no-deps` ignores it.
+
+**Tests:** GitHub also runs the suite on Anthropic SDK 0.77.0, 1.5.0 and 2.25.0. New tests send every setting the router takes, for every Claude model, through the real SDK to a local server. The old ones replaced the SDK and passed on the versions that failed.
+
 ## 3.65.0 - 2026-12-25
 
 **Removed:** `o1`, `o3`, `gpt-5`, `gpt-5-mini` and `gpt-5-nano`. OpenAI has shut all five down and answers every call to them with 404. The names, with or without `openai/`, now raise the unknown-model error. OpenAI's replacements are `gpt-5.6-sol` for `o1`, `o3` and `gpt-5`, `gpt-5.6-terra` for `gpt-5-mini`, and `gpt-5.6-luna` for `gpt-5-nano`. These accept `reasoning_effort` `none` to `xhigh` but not `minimal`, which the `gpt-5` models took. `AIModel.is_openai_o_series` is gone too, since no registered model matched it and no project used it.

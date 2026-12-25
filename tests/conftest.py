@@ -64,7 +64,7 @@ def pytest_terminal_summary(terminalreporter):
         return
     terminalreporter.write_line(
         f"This run covers LiteLLM {version('litellm')} on its {_litellm_model_list()} model list with "
-        f"google-genai {version('google-genai')} only. GitHub runs every supported version on both model "
+        f"google-genai {version('google-genai')} and anthropic {version('anthropic')} only. GitHub runs every supported version on both model "
         "lists on each push. To do it here, run python scripts/test_litellm_versions.py.")
 
 

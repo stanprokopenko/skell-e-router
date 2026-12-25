@@ -1,14 +1,17 @@
-"""Run the test suite on every LiteLLM and google-genai version the router supports.
+"""Run the test suite on every LiteLLM, google-genai and Anthropic SDK version the router supports.
 
 A green suite on one LiteLLM says nothing about another. The router calls and
 overrides LiteLLM internals, and those change between releases: 3.59.0 passed
 on LiteLLM 1.100.1 and failed every OpenAI Responses call on 1.106.6, the
 version skell-e-web runs in production. google-genai 3.0 changed its default
-API version the same way.
+API version the same way, and so did Anthropic SDK 2.0.
 
 The versions are listed once, in pyproject.toml under
-[tool.skell-e-router.tested-versions]. Every LiteLLM runs with every
-google-genai. The script stops if the list misses the minimum LiteLLM in
+[tool.skell-e-router.tested-versions], oldest first. Every LiteLLM runs with
+every google-genai, on the last Anthropic SDK in the list. The other Anthropic
+SDKs run once each, with the last LiteLLM and google-genai: LiteLLM and
+google-genai do not use that SDK, so a full product would only repeat runs. The
+script stops if the list misses the minimum LiteLLM or Anthropic SDK in
 pyproject.toml. When a skell-e-web checkout is next to this repo, it also stops
 if the list misses the LiteLLM pin in that repo's backend/requirements.txt, or
 if it cannot read one exact pin there.
@@ -23,7 +26,7 @@ cannot take. A run that lands on the other list than the one asked for stops.
 Usage, from the repo root or a worktree:
   python scripts/test_litellm_versions.py --venv-dir D:\\agent-builds\\skell-e-router\\<task>-<date>
   python scripts/test_litellm_versions.py --venv-dir <dir> --also 1.115.0 -- -k responses
-  python scripts/test_litellm_versions.py --venv-dir <dir> --litellm 1.106.6 --google-genai 3.12.0
+  python scripts/test_litellm_versions.py --venv-dir <dir> --litellm 1.106.6 --google-genai 3.12.0 --anthropic 2.25.0
 
 .github/workflows/tests.yml runs the last form once per combination, taken from --list-json.
 
@@ -54,9 +57,16 @@ class Combination(NamedTuple):
 
     litellm: str
     google_genai: str
+    anthropic: str
 
     def __str__(self) -> str:
-        return f"LiteLLM {self.litellm} with google-genai {self.google_genai}"
+        return f"LiteLLM {self.litellm} with google-genai {self.google_genai} and anthropic {self.anthropic}"
+
+
+def combinations(litellm: list[str], google_genai: list[str], anthropic: list[str]) -> list[Combination]:
+    """Every LiteLLM with every google-genai, then each older Anthropic SDK once."""
+    return [*(Combination(lite, genai, anthropic[-1]) for lite in litellm for genai in google_genai),
+            *(Combination(litellm[-1], google_genai[-1], older) for older in anthropic[:-1])]
 
 
 def run(command, **kwargs):
@@ -81,9 +91,9 @@ def tested_versions() -> dict[str, list[str]]:
     return pyproject()["tool"]["skell-e-router"]["tested-versions"]
 
 
-def minimum_version() -> str:
+def minimum_version(library: str) -> str:
     dependencies = "\n".join(pyproject()["project"]["dependencies"])
-    return re.search(r"^litellm(?:\[[^\]]*\])?>=([\w.]+)", dependencies, re.MULTILINE).group(1)
+    return re.search(rf"^{library}(?:\[[^\]]*\])?>=([\w.]+)", dependencies, re.MULTILINE).group(1)
 
 
 def main_checkout() -> Path:
@@ -114,32 +124,37 @@ def skell_e_web_version() -> str | None:
     return pins[0].group(1)
 
 
-def missing_versions(listed: list[str]) -> list[str]:
-    """Why this LiteLLM list cannot vouch for the versions that ship. Empty when it can."""
+def missing_versions(listed: dict[str, list[str]]) -> list[str]:
+    """Why this list cannot vouch for the versions that ship. Empty when it can."""
     problems = []
-    if minimum_version() not in listed:
-        problems.append(f"the minimum in pyproject.toml, {minimum_version()}")
+    for library in ("litellm", "anthropic"):
+        minimum = minimum_version(library)
+        if minimum not in listed[library]:
+            problems.append(f"the {library} minimum in pyproject.toml, {minimum}")
     web = skell_e_web_version()
-    if web and web not in listed:
+    if web and web not in listed["litellm"]:
         problems.append(f"skell-e-web's production pin, {web}")
     return problems
 
 
 def environment(venv_dir: Path, combination: Combination) -> Path:
     """Python of an environment holding this checkout and exactly these versions."""
-    home = venv_dir / f"litellm-{combination.litellm}-genai-{combination.google_genai}"
+    home = venv_dir / "-".join(["litellm", combination.litellm, "genai", combination.google_genai,
+                                "anthropic", combination.anthropic])
     python = home / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
     if not python.is_file():
         run([sys.executable, "-m", "venv", home], check=True)
     # Every run: points the environment at this checkout and adds new dependencies.
     if show([python, "-m", "pip", "install", "--quiet", "--disable-pip-version-check", "-e", REPO,
-             f"litellm[mcp]=={combination.litellm}", f"google-genai=={combination.google_genai}", *TEST_TOOLS]):
+             f"litellm[mcp]=={combination.litellm}", f"google-genai=={combination.google_genai}",
+             f"anthropic=={combination.anthropic}", *TEST_TOOLS]):
         raise SystemExit(f"Could not install {combination} into {home}.")
     # The tests block the network. LiteLLM 1.100.1 downloads this tokenizer on first use.
     installed = run([python, "-W", "ignore", "-c",
                      "import litellm, tiktoken; tiktoken.get_encoding('o200k_base'); "
-                     "from importlib.metadata import version; print(version('litellm'), version('google-genai'))"],
-                    stdout=subprocess.PIPE, text=True, check=True).stdout.split()[-2:]
+                     "from importlib.metadata import version; "
+                     "print(version('litellm'), version('google-genai'), version('anthropic'))"],
+                    stdout=subprocess.PIPE, text=True, check=True).stdout.split()[-3:]
     if installed != list(combination):
         raise SystemExit(f"Wanted {combination} in {home}, found {' and '.join(installed)}.")
     return python
@@ -174,32 +189,35 @@ def main(argv=None) -> int:
                         help="run only this LiteLLM version; repeat for several")
     parser.add_argument("--google-genai", action="append", metavar="VERSION",
                         help="run only this google-genai version; repeat for several")
+    parser.add_argument("--anthropic", action="append", metavar="VERSION",
+                        help="run only this Anthropic SDK version; repeat for several")
     parser.add_argument("--list-json", action="store_true",
                         help="print the combinations as a GitHub Actions matrix and stop")
     parser.add_argument("pytest_args", nargs="*", help="arguments for pytest, after --")
     args = parser.parse_args(argv)
 
     listed = tested_versions()
-    for library in ("litellm", "google-genai"):
+    for library in ("litellm", "google-genai", "anthropic"):
         if not isinstance(listed.get(library), list) or not listed[library]:
             parser.error(f"[tool.skell-e-router.tested-versions] in pyproject.toml needs a list of at least "
                          f"one {library} version.")
-    missing = missing_versions(listed["litellm"])
+    missing = missing_versions(listed)
     if missing:
         parser.error(f"[tool.skell-e-router.tested-versions] in pyproject.toml misses {' and '.join(missing)}. "
                      "Add it there.")
     litellm_versions = list(dict.fromkeys([*(args.litellm or listed["litellm"]), *args.also]))
     genai_versions = list(dict.fromkeys(args.google_genai or listed["google-genai"]))
-    combinations = [Combination(litellm, genai) for litellm in litellm_versions for genai in genai_versions]
+    anthropic_versions = list(dict.fromkeys(args.anthropic or listed["anthropic"]))
+    selected = combinations(litellm_versions, genai_versions, anthropic_versions)
 
     if args.list_json:
-        print(json.dumps({"include": [combination._asdict() for combination in combinations]}))
+        print(json.dumps({"include": [combination._asdict() for combination in selected]}))
         return 0
     if args.venv_dir is None:
         parser.error("pass --venv-dir. On Stan's PC use D:\\agent-builds\\skell-e-router\\<task>-<date>.")
 
     results = {}
-    for combination in combinations:
+    for combination in selected:
         python = environment(args.venv_dir, combination)
         for model_list in MODEL_LISTS:
             print(f"\n=== {combination}, {model_list} model list ===", flush=True)
@@ -208,7 +226,7 @@ def main(argv=None) -> int:
     print("\n=== Result ===")
     for (combination, model_list), result in results.items():
         print(f"{combination}, {model_list} model list: {result}")
-    if args.litellm or args.google_genai or args.pytest_args:
+    if args.litellm or args.google_genai or args.anthropic or args.pytest_args:
         print("This run was limited by its arguments. It does not cover the whole list and suite.")
     return 0 if all(result.startswith("passed") for result in results.values()) else 1
 

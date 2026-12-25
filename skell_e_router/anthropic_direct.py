@@ -23,6 +23,16 @@ from .response import AIResponse
 logger = logging.getLogger(__name__)
 
 
+# The version of Anthropic's API every call names, whatever the SDK's own default.
+# SDK 2.0 moved its default to 2026-10-21, which answers 400 to temperature, top_p
+# and top_k on every model. This one still takes them on the models that list them
+# in supported_params. https://platform.claude.com/docs/en/api/migration-2026-10-21
+ANTHROPIC_API_VERSION = "2023-06-01"
+
+# SDK 1.0 removed these from create() and stream(). extra_body puts them in the
+# request on every SDK version.
+_SAMPLING_PARAMS = ("temperature", "top_p", "top_k")
+
 # Cache Anthropic client instances per API key to avoid repeated construction overhead
 _client_cache: dict[str, object] = {}
 # One build per key when threads make their first call together (see gemini_direct).
@@ -36,7 +46,8 @@ def _get_anthropic_client(api_key: str):
         with _client_cache_lock:
             client = _client_cache.get(api_key)
             if client is None:
-                client = _client_cache[api_key] = anthropic.Anthropic(api_key=api_key)
+                client = _client_cache[api_key] = anthropic.Anthropic(
+                    api_key=api_key, default_headers={"anthropic-version": ANTHROPIC_API_VERSION})
     return client
 
 
@@ -477,7 +488,7 @@ def _build_create_params(ai_model, kwargs: dict) -> tuple[dict, dict | None]:
 
     # Direct pass-through params — skip any that the model doesn't accept
     # (Opus 4.7 rejects temperature/top_p/top_k with a 400 error).
-    for param in ("temperature", "top_p", "top_k"):
+    for param in _SAMPLING_PARAMS:
         if param in kwargs and param in ai_model.supported_params:
             params[param] = kwargs[param]
 
@@ -622,6 +633,20 @@ def _client_and_attempts(api_key: str, max_attempts: int | None, stream: bool = 
     return client.with_options(max_retries=0), max_attempts
 
 
+def _sdk_kwargs(model_name: str, messages: list[dict], system_prompt: str | list[dict] | None,
+                params: dict, extra_headers: dict | None) -> dict:
+    """Arguments for the SDK's create() and stream(), in a form every supported SDK version takes."""
+    kwargs = {"model": model_name.removeprefix("anthropic/"), "messages": messages, **params}
+    sampling = {name: kwargs.pop(name) for name in _SAMPLING_PARAMS if name in kwargs}
+    if sampling:
+        kwargs["extra_body"] = sampling
+    if system_prompt:
+        kwargs["system"] = system_prompt
+    if extra_headers:
+        kwargs["extra_headers"] = extra_headers
+    return kwargs
+
+
 def _call_anthropic_direct(model_name: str, messages: list[dict], system_prompt: str | None,
                            params: dict, extra_headers: dict | None, api_key: str,
                            max_attempts: int | None = None) -> object:
@@ -637,17 +662,9 @@ def _call_anthropic_direct(model_name: str, messages: list[dict], system_prompt:
             "Install it with: pip install anthropic"
         )
 
-    # Strip "anthropic/" prefix used by LiteLLM
-    if model_name.startswith("anthropic/"):
-        model_name = model_name[len("anthropic/"):]
-
     client, max_attempts = _client_and_attempts(api_key, max_attempts)
 
-    call_kwargs = dict(model=model_name, messages=messages, **params)
-    if system_prompt:
-        call_kwargs["system"] = system_prompt
-    if extra_headers:
-        call_kwargs["extra_headers"] = extra_headers
+    call_kwargs = _sdk_kwargs(model_name, messages, system_prompt, params, extra_headers)
 
     for attempt in range(1, max_attempts + 1):
         try:
@@ -680,17 +697,9 @@ def _call_anthropic_direct_stream(model_name: str, messages: list[dict], system_
             "Install it with: pip install anthropic"
         )
 
-    # Strip "anthropic/" prefix used by LiteLLM
-    if model_name.startswith("anthropic/"):
-        model_name = model_name[len("anthropic/"):]
-
     client, max_attempts = _client_and_attempts(api_key, max_attempts, stream=True)
 
-    call_kwargs = dict(model=model_name, messages=messages, **params)
-    if system_prompt:
-        call_kwargs["system"] = system_prompt
-    if extra_headers:
-        call_kwargs["extra_headers"] = extra_headers
+    call_kwargs = _sdk_kwargs(model_name, messages, system_prompt, params, extra_headers)
 
     for attempt in range(1, max_attempts + 1):
         try:

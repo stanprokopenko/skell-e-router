@@ -282,15 +282,15 @@ Call `clear_vault_cache()` on sign-out to forget vault results and discard outst
 
 ## Testing and releasing
 
-GitHub runs the whole offline suite on every push and pull request, once for each supported LiteLLM with each supported google-genai. Each of those runs twice, on the model list LiteLLM downloads and on the one inside its package, which Solar Sailer uses. The result shows on the commit and on the pull request. The workflow is `.github/workflows/tests.yml`. It has no secrets and makes no provider calls. It runs on Linux with Python 3.11, so three Windows-only tests are skipped there. Run the suite on Windows to cover them.
+GitHub runs the whole offline suite on every push and pull request, once for each supported LiteLLM with each supported google-genai, and once for each older Anthropic SDK. Each of those runs twice, on the model list LiteLLM downloads and on the one inside its package, which Solar Sailer uses. The result shows on the commit and on the pull request. The workflow is `.github/workflows/tests.yml`. It has no secrets and makes no provider calls. It runs on Linux with Python 3.11, so three Windows-only tests are skipped there. Run the suite on Windows to cover them.
 
-The supported versions are listed once, in `pyproject.toml` under `[tool.skell-e-router.tested-versions]`. To add or drop one, edit that list. The script and the workflow both read it. The script stops if the list misses the minimum LiteLLM in `dependencies`. When skell-e-web is checked out next to this repo, it also stops if the list misses that repo's production pin or if it cannot read one exact `litellm==` pin there. GitHub cannot see skell-e-web, so when its pin changes, update the list here.
+The supported versions are listed once, in `pyproject.toml` under `[tool.skell-e-router.tested-versions]`. To add or drop one, edit that list and keep it oldest first. The script and the workflow both read it. The script stops if the list misses the minimum LiteLLM or Anthropic SDK in `dependencies`. The router refuses Anthropic SDK majors above the newest one listed (`<3`). To allow the next major, add it to the list and raise that limit in the same change. When skell-e-web is checked out next to this repo, it also stops if the list misses that repo's production pin or if it cannot read one exact `litellm==` pin there. GitHub cannot see skell-e-web, so when its pin changes, update the list here.
 
 Run the same matrix locally with Python 3.11 or later:
 
 ```bash
 python scripts/test_litellm_versions.py --venv-dir <folder for the environments>
-python scripts/test_litellm_versions.py --venv-dir <folder> --litellm 1.106.6 --google-genai 3.12.0  # one failing combination
+python scripts/test_litellm_versions.py --venv-dir <folder> --litellm 1.106.6 --google-genai 3.12.0 --anthropic 2.25.0  # one failing combination
 python scripts/test_litellm_versions.py --venv-dir <folder> --also 1.115.0  # a LiteLLM you plan to move to
 ```
 

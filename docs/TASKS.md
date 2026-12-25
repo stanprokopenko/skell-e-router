@@ -1,5 +1,11 @@
 # Active Tasks & Deferred Follow-ups
 
+## Anthropic SDK 1.x and 2.x, 2026-12-25
+
+- [x] Fixed in 3.65.1: calls with a temperature or thinking failed on the four Claude models that take a temperature ([changelog](../CHANGELOG.md)). Live calls to all four passed on SDK 0.77.0, 1.5.0, 2.23.0 and 2.25.0: temperature 0 and 1, thinking and streaming.
+- [ ] skell-e-web production runs SDK 2.23.0 and has this bug until its backend is deployed with 3.65.1. No model picker offers an affected model. What can reach one is the old chat page (`/chatv1`), whose research step uses Claude Haiku 4.5, and saved chats or settings that still name it. The backend logs show no such call in the 30 days before 2026-12-25.
+- [ ] The four models keep `temperature` only while Anthropic serves API version 2023-06-01. No end date was on the [migration page](https://platform.claude.com/docs/en/api/migration-2026-10-21) on 2026-12-25. Before it ends, take `temperature` out of their `supported_params` and raise `ANTHROPIC_API_VERSION`.
+
 ## Release 3.64.0, 2026-12-22
 
 - [x] Released everything on `main` since 3.63.0 ([changelog](../CHANGELOG.md)). The number skips 3.63.1 because Solar Sailer already shipped wheels under that name from a branch commit (`e0d7bef`) that lacks the LiteLLM, audio, Gemini API version and model removal changes.
