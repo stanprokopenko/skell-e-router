@@ -42,6 +42,7 @@ from .anthropic_direct import (
     _call_anthropic_direct_stream,
     _build_response as _build_anthropic_response,
     _print_response as _print_anthropic_response,
+    is_thinking_prefix_mismatch,
 )
 
 # SETUP
@@ -1758,7 +1759,11 @@ def _ask_ai_direct_anthropic(ai_model: AIModel, messages: list[dict], api_key: s
         return ai_response.content
 
     except Exception as e:
-        error = provider_error(e, RouterError, details={"provider": ai_model.provider, "model": ai_model.name, "direct_sdk": True})
+        details = {"provider": ai_model.provider, "model": ai_model.name, "direct_sdk": True}
+        if is_thinking_prefix_mismatch(e):
+            # The caller decides: drop_mismatched_thinking=True on the next try.
+            details["thinking_prefix_mismatch"] = True
+        error = provider_error(e, RouterError, details=details)
     if verbosity != "none":
         print(f"ERROR calling {ai_model.name} (direct): {error.message}")
     raise error from None

@@ -117,6 +117,21 @@ def _sanitize_tool_id(tool_id):
 _THINKING_BLOCK_TYPES = ("thinking", "redacted_thinking")
 
 
+# Newer Claude models sign each thinking block over the system prompt, the
+# tools and every message in front of it. When one of those changed since, they
+# can refuse the request with a 400 that is known only by this phrase.
+# https://platform.claude.com/docs/en/build-with-claude/preserved-thinking/fix-bound-to-a-different-conversation
+THINKING_BINDING_BETA = "thinking-binding-controls-2026-08-01"
+_BOUND_ELSEWHERE = "bound to a different conversation"
+
+
+def is_thinking_prefix_mismatch(exc: Exception) -> bool:
+    """Whether Claude refused a thinking block because something in front of it changed."""
+    message = getattr(exc, "message", None)
+    return (getattr(exc, "status_code", None) == 400
+            and isinstance(message, str) and _BOUND_ELSEWHERE in message)
+
+
 def _merge_consecutive_roles(messages: list[dict]) -> list[dict]:
     """Merge consecutive same-role messages into one block-content message
     (tool_result conversion and retry prompts can produce user/user runs).
@@ -595,11 +610,18 @@ def _build_create_params(ai_model, kwargs: dict) -> tuple[dict, dict | None]:
         params["tool_choice"] = {"type": "auto"}
 
     # betas -> extra_headers
-    if "betas" in kwargs and kwargs["betas"]:
-        betas = kwargs["betas"]
-        if isinstance(betas, list):
-            betas = ",".join(betas)
-        extra_headers = {"anthropic-beta": betas}
+    betas = kwargs.get("betas") or []
+    if isinstance(betas, str):
+        betas = [betas]
+    # Adaptive is what these models do without the parameter. With any other
+    # thinking type the setting is a 400.
+    if kwargs.get("drop_mismatched_thinking"):
+        thinking = params.get("thinking", {"type": "adaptive"})
+        if thinking.get("type") == "adaptive":
+            params["thinking"] = {**thinking, "block_binding": {"prefix_mismatch_behavior": "drop_block"}}
+            betas = [*betas, THINKING_BINDING_BETA]
+    if betas:
+        extra_headers = {"anthropic-beta": ",".join(betas)}
 
     return params, extra_headers
 

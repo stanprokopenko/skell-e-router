@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.66.0 - 2026-12-25
+
+**Added:** newer Claude models sign each thinking block over the system prompt, the tools and every message in front of it. When one of those changed, `claude-fable-5-2` and `claude-opus-5-6` answer 400, and Anthropic does not promise that the 5.5 models never will. The router now names that refusal: `RouterError.details["thinking_prefix_mismatch"]` is True, still without any provider text. `ask_ai(..., drop_mismatched_thinking=True)` asks Anthropic to leave out the blocks that no longer fit (`prefix_mismatch_behavior: "drop_block"`, with its beta header). It applies to adaptive thinking on the direct Anthropic path and changes nothing with thinking off or on a manual budget. Without it every request is the same as before.
+
 ## 3.65.0 - 2026-12-25
 
 **Removed:** `o1`, `o3`, `gpt-5`, `gpt-5-mini` and `gpt-5-nano`. OpenAI has shut all five down and answers every call to them with 404. The names, with or without `openai/`, now raise the unknown-model error. OpenAI's replacements are `gpt-5.6-sol` for `o1`, `o3` and `gpt-5`, `gpt-5.6-terra` for `gpt-5-mini`, and `gpt-5.6-luna` for `gpt-5-nano`. These accept `reasoning_effort` `none` to `xhigh` but not `minimal`, which the `gpt-5` models took. `AIModel.is_openai_o_series` is gone too, since no registered model matched it and no project used it.
