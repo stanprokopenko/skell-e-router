@@ -2,7 +2,7 @@
 #--------------------
 
 class AIModel:
-    def __init__(self, name: str, provider: str, supports_thinking: bool, supported_params: set[str], accepted_reasoning_efforts: set[str] | None = None, accepted_tool_choices: set[str] | None = None, use_direct_sdk: bool = False, api_base: str | None = None, pricing: dict | None = None, extra_body: dict | None = None, use_responses_api: bool = False, authoritative_pricing: bool = False, max_output_tokens: int | None = None, supports_audio_input: bool = False, supports_cache_breakpoints: bool = False):
+    def __init__(self, name: str, provider: str, supports_thinking: bool, supported_params: set[str], accepted_reasoning_efforts: set[str] | None = None, accepted_tool_choices: set[str] | None = None, use_direct_sdk: bool = False, api_base: str | None = None, pricing: dict | None = None, extra_body: dict | None = None, use_responses_api: bool = False, authoritative_pricing: bool = False, max_output_tokens: int | None = None, supports_audio_input: bool = False, supports_cache_breakpoints: bool = False, thinks_by_default: bool = False):
         self.name = name  # Full model name used by LiteLLM
         self.provider = provider # e.g., "gemini", "openai", "anthropic"
         self.supports_thinking = supports_thinking # True if model supports 'thinking' or 'reasoning_effort'
@@ -41,6 +41,10 @@ class AIModel:
         # an input block, so a caller's cache_control marker is sent as one.
         # Earlier models answer it with a 400. The Responses route reads this.
         self.supports_cache_breakpoints = supports_cache_breakpoints
+        # Claude only: the model thinks adaptively when a request has no thinking
+        # parameter. See the table "no field" in Anthropic's thinking configuration:
+        # https://platform.claude.com/docs/en/build-with-claude/thinking/reference/configuration
+        self.thinks_by_default = thinks_by_default
 
     @property
     def is_gemini(self) -> bool:
@@ -460,6 +464,7 @@ MODEL_CONFIG = {
         accepted_tool_choices={"auto", "none"},
         use_direct_sdk=True,
         max_output_tokens=128000,
+        thinks_by_default=True,
     ),
     # Opus 5.5: adaptive thinking always on; default effort medium. No sampling
     # params or thinking budgets. Forced tool choices fall back to auto.
@@ -473,6 +478,7 @@ MODEL_CONFIG = {
         accepted_tool_choices={"auto", "none"},
         use_direct_sdk=True,
         max_output_tokens=128000,
+        thinks_by_default=True,
     ),
     # Fable 5.2: released 2026-11-09. Drop-in successor to Fable 5.1 with the same API
     # surface (adaptive thinking always on, no temperature/top_p/top_k, effort low..max,
@@ -487,6 +493,7 @@ MODEL_CONFIG = {
         accepted_tool_choices={"auto", "none"},
         use_direct_sdk=True,
         max_output_tokens=128000,
+        thinks_by_default=True,
     ),
     # Fable 5.1: released 2026-09-01. Same API surface as Fable 5 (adaptive thinking
     # always on, no temperature/top_p/top_k, effort low..max) with one breaking change:
@@ -502,6 +509,7 @@ MODEL_CONFIG = {
         accepted_tool_choices={"auto", "none"},
         use_direct_sdk=True,
         max_output_tokens=128000,
+        thinks_by_default=True,
     ),
     # Opus 5: released 2026-07-24. Thinking on by default (adaptive); "disabled" is
     # accepted only at effort high or below (400 at xhigh/max). No temperature/top_p/top_k.
@@ -514,6 +522,7 @@ MODEL_CONFIG = {
         accepted_reasoning_efforts={"low", "medium", "high", "xhigh", "max"},
         use_direct_sdk=True,
         max_output_tokens=128000,
+        thinks_by_default=True,
     ),
     # Fable 5: adaptive thinking is always on (thinking "disabled" is rejected).
     # No temperature/top_p/top_k. 1M context, 128k max output. Safety classifiers
@@ -526,6 +535,7 @@ MODEL_CONFIG = {
         accepted_reasoning_efforts={"low", "medium", "high", "xhigh", "max"},
         use_direct_sdk=True,
         max_output_tokens=128000,
+        thinks_by_default=True,
     ),
     # Opus 4.8: same API surface as Opus 4.7 (adaptive thinking only, no temperature).
     "claude-opus-4-8": AIModel(
@@ -570,6 +580,7 @@ MODEL_CONFIG = {
         accepted_tool_choices={"auto", "none"},
         use_direct_sdk=True,
         max_output_tokens=128000,
+        thinks_by_default=True,
     ),
     # Sonnet 5.5: released 2026-09-28. Adaptive thinking on by default, effort
     # low..max (default high). No temperature/top_p/top_k, no budget_tokens, and
@@ -586,6 +597,7 @@ MODEL_CONFIG = {
         accepted_tool_choices={"auto", "none"},
         use_direct_sdk=True,
         max_output_tokens=128000,
+        thinks_by_default=True,
     ),
     # Sonnet 5: same API surface as Opus 4.8 — adaptive thinking only (budget_tokens
     # removed; thinking "disabled" is still accepted), no temperature/top_p/top_k.
@@ -598,6 +610,7 @@ MODEL_CONFIG = {
         accepted_reasoning_efforts={"low", "medium", "high", "xhigh", "max"},
         use_direct_sdk=True,
         max_output_tokens=128000,
+        thinks_by_default=True,
     ),
     "claude-sonnet-4-6": AIModel(
         name="anthropic/claude-sonnet-4-6",
@@ -630,6 +643,7 @@ MODEL_CONFIG = {
         accepted_reasoning_efforts={"low", "medium", "high", "xhigh", "max"},
         use_direct_sdk=True,
         max_output_tokens=128000,
+        thinks_by_default=True,
     ),
     "claude-haiku-4-5": AIModel(
         name="anthropic/claude-haiku-4-5",
