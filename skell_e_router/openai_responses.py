@@ -11,7 +11,7 @@ from litellm.completion_extras.litellm_responses_transformation.transformation i
 from litellm.responses.utils import ResponseAPILoggingUtils
 
 from .model_config import MODEL_CONFIG
-from .utils import RouterError, audio_parts, _AUDIO_MIME_TO_FORMAT
+from .utils import RouterError, audio_parts, without_cache_control, _AUDIO_MIME_TO_FORMAT
 
 
 # OpenAI's limits for audio in a Responses request: one inline data URL
@@ -132,12 +132,14 @@ def _mark_cache_breakpoints(messages: list[dict]) -> list[dict]:
     and tool messages become input blocks, the one place OpenAI takes a
     breakpoint. The newest ``MAX_CACHE_BREAKPOINTS`` markers are kept. OpenAI
     has no one-hour lifetime, so a ``ttl`` is ignored and its default of 30
-    minutes applies. The caller's messages are never changed.
+    minutes applies. Every other marker is taken off: LiteLLM 1.114 turns
+    each one it finds into a breakpoint, without a limit. The caller's
+    messages are never changed.
     """
-    out = list(messages)
+    out = without_cache_control(messages)
     left = MAX_CACHE_BREAKPOINTS
-    for index in range(len(out) - 1, -1, -1):
-        message = out[index]
+    for index in range(len(messages) - 1, -1, -1):
+        message = messages[index]
         if left == 0 or message.get("role") not in ("user", "tool"):
             continue
         content = message.get("content")
@@ -150,9 +152,10 @@ def _mark_cache_breakpoints(messages: list[dict]) -> list[dict]:
         kept = sorted(marked)[-left:]
         if kept:
             left -= len(kept)
-            out[index] = {**message, "content": [
+            clean = out[index]["content"] if isinstance(content, list) else blocks
+            out[index] = {**out[index], "content": [
                 {**block, "prompt_cache_breakpoint": {"mode": "explicit"}} if i in kept else block
-                for i, block in enumerate(blocks)]}
+                for i, block in enumerate(clean)]}
     return out
 
 
@@ -194,8 +197,7 @@ class _ResponsesHandler(LiteLLMResponsesTransformationHandler):
             breakpoint_ = None
             if self.cache_breakpoints and isinstance(item, dict):
                 breakpoint_ = item.get("prompt_cache_breakpoint")
-                item = {key: value for key, value in item.items()
-                        if key not in ("cache_control", "prompt_cache_breakpoint")}
+                item = {key: value for key, value in item.items() if key != "prompt_cache_breakpoint"}
             converted = super()._convert_content_to_responses_format([item], role, *args, **kwargs)
             if breakpoint_ and converted:
                 converted[-1] = {**converted[-1], "prompt_cache_breakpoint": breakpoint_}

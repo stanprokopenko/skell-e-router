@@ -51,7 +51,7 @@ def _send(bodies, alias, messages, **kwargs):
 def _blocks(body):
     for item in body["input"]:
         content = item.get("output") if item.get("type") == "function_call_output" else item.get("content")
-        yield from (block for block in content or [] if isinstance(block, dict))
+        yield from (block for block in content or [] if isinstance(block, dict))  # a string yields nothing
 
 
 def _marked(body):
@@ -59,7 +59,15 @@ def _marked(body):
 
 
 def _without_markers(body):
+    """The body with the breakpoints off and a text tool result in one spelling.
+
+    LiteLLM 1.106 and later send it as a string when it carries no breakpoint.
+    OpenAI reads both spellings as the same prefix (checked live 2026-12-25).
+    """
     body = copy.deepcopy(body)
+    for item in body["input"]:
+        if isinstance(item.get("output"), str):
+            item["output"] = [{"type": "input_text", "text": item["output"]}]
     for block in _marked(body):
         del block["prompt_cache_breakpoint"]
     return body
@@ -83,7 +91,7 @@ def test_the_marker_is_the_only_difference(captured_bodies):
     _, plain = _send(captured_bodies, "gpt-6-luna", _history(marked=False))
     _, marked = _send(captured_bodies, "gpt-6-luna", _history())
     assert marked != plain
-    assert _without_markers(marked) == plain
+    assert _without_markers(marked) == _without_markers(plain)
     # The automatic breakpoint stays on. In explicit-only mode the provider
     # looks for a saved prefix only at markers in the new request, and the
     # previous request's marker has moved, so nothing would ever match.

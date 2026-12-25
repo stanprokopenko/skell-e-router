@@ -1412,6 +1412,23 @@ def _openai_reasoning_items(msg: dict) -> list[dict]:
     return items
 
 
+def without_cache_control(messages: list[dict]) -> list[dict]:
+    """Copies of the messages without ``cache_control``, on the message or its content blocks."""
+    def clean(value):
+        if isinstance(value, dict) and "cache_control" in value:
+            return {key: item for key, item in value.items() if key != "cache_control"}
+        return value
+
+    out = []
+    for message in messages:
+        message = clean(message)
+        content = message.get("content") if isinstance(message, dict) else None
+        if isinstance(content, list) and any(isinstance(b, dict) and "cache_control" in b for b in content):
+            message = {**message, "content": [clean(block) for block in content]}
+        out.append(message)
+    return out
+
+
 def _prepare_messages_for_litellm(messages: list[dict], responses_bridge: bool) -> list[dict]:
     """Translate router-only history keys for ``litellm.completion``.
 
@@ -1458,6 +1475,11 @@ def _prepare_messages_for_litellm(messages: list[dict], responses_bridge: bool) 
 def _perform_completion(model_name: str, messages: list[dict], api_key: str | None = None, **kwargs):
     responses_bridge = model_name.startswith("openai/") and _uses_responses_bridge(model_name, kwargs)
     messages = _prepare_messages_for_litellm(messages, responses_bridge)
+    ai_model = MODEL_CONFIG.get(model_name)
+    if not responses_bridge and ai_model is not None and ai_model.supports_cache_breakpoints:
+        # Breakpoints are sent on the Responses route only. LiteLLM 1.114 would
+        # turn a caller's marker into one here, older versions drop it.
+        messages = without_cache_control(messages)
     completion_kwargs = dict(model=model_name, messages=messages, **kwargs)
     if api_key:
         completion_kwargs["api_key"] = api_key
