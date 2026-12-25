@@ -3,6 +3,7 @@
 Every test reads the JSON body that would leave, built by the real Anthropic
 SDK and by LiteLLM. Only the HTTP transport is replaced.
 """
+import contextlib
 import copy
 
 import pytest
@@ -127,6 +128,20 @@ def test_two_changes_and_one_at_the_end(wire, captured_bodies):
     assert [m["role"] for m in body["messages"]] == ["user", "system", "assistant", "user", "system"]
     items = _items(_gpt(captured_bodies, messages))
     assert [i for i, item in enumerate(items) if item["type"] == "additional_tools"] == [1, 6]
+
+
+def test_a_stream_sends_the_same_request(wire, captured_bodies):
+    """The answer is not read, only what leaves."""
+    plain, betas = _claude(wire, _history())
+    with ask_ai(CLAUDE, _history(), "Be brief.", tools=SHORT, enable_caching=True, max_tokens=100, config=KEYS, stream=True):
+        pass
+    assert wire.sent[-1] == {**plain, "stream": True} and wire.headers[-1] == betas
+    plain = _gpt(captured_bodies, _history())
+    with contextlib.suppress(RouterError):  # the stand-in's answer is no stream
+        ask_ai(GPT, _history(), "Be brief.", tools=SHORT, config=KEYS, reasoning_effort="low", stream=True)
+    path, streamed = captured_bodies[-1]
+    assert path.endswith("/responses") and streamed["stream"] is True
+    assert streamed["input"] == plain["input"] and streamed["tools"] == plain["tools"]
 
 
 def test_the_callers_messages_stay_as_they_are(wire, captured_bodies):
