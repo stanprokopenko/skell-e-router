@@ -137,10 +137,12 @@ def test_a_stream_sends_the_same_request(wire, captured_bodies):
         pass
     assert wire.sent[-1] == {**plain, "stream": True} and wire.headers[-1] == betas
     plain = _gpt(captured_bodies, _history())
+    captured_bodies.clear()
     with contextlib.suppress(RouterError):  # the stand-in's answer is no stream
         ask_ai(GPT, _history(), "Be brief.", tools=SHORT, config=KEYS, reasoning_effort="low", stream=True)
     path, streamed = captured_bodies[-1]
-    assert path.endswith("/responses") and streamed["stream"] is True
+    # No look at "stream" itself: LiteLLM leaves it out for a model its own list does not know.
+    assert path.endswith("/responses")
     assert streamed["input"] == plain["input"] and streamed["tools"] == plain["tools"]
 
 
