@@ -1317,6 +1317,12 @@ response = ask_ai("claude-haiku-4-5", prompt, system_message, enable_caching=Tru
   IDs, reordered content) invalidates everything after it. Keep volatile content
   at the end of the last message.
 
+**OpenAI, GPT-5.6 and later.** OpenAI caches without `enable_caching`, but it saves the prefix at the end of the newest message only. If your requests end with text that the next request does not repeat (a reminder, the time), nothing behind the system prompt is ever read back. Put `cache_control` on the last block that does repeat, or on the tool message itself, and the router sends it as OpenAI's `prompt_cache_breakpoint`:
+
+- Models with `supports_cache_breakpoints=True` in the registry, on the Responses route. For every other OpenAI model the marker is ignored, because GPT-5.4 and earlier answer it with a 400.
+- User and tool messages only. The newest three markers are sent: OpenAI saves four prefixes per request and its automatic one takes a slot.
+- A `ttl` is ignored. OpenAI keeps a prefix for at least 30 minutes.
+
 ### Function Calling (Tools)
 
 The direct SDK path converts OpenAI-format tool definitions to Anthropic format (`parameters` → `input_schema`):

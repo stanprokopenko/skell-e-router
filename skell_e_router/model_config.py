@@ -2,7 +2,7 @@
 #--------------------
 
 class AIModel:
-    def __init__(self, name: str, provider: str, supports_thinking: bool, supported_params: set[str], accepted_reasoning_efforts: set[str] | None = None, accepted_tool_choices: set[str] | None = None, use_direct_sdk: bool = False, api_base: str | None = None, pricing: dict | None = None, extra_body: dict | None = None, use_responses_api: bool = False, authoritative_pricing: bool = False, max_output_tokens: int | None = None, supports_audio_input: bool = False):
+    def __init__(self, name: str, provider: str, supports_thinking: bool, supported_params: set[str], accepted_reasoning_efforts: set[str] | None = None, accepted_tool_choices: set[str] | None = None, use_direct_sdk: bool = False, api_base: str | None = None, pricing: dict | None = None, extra_body: dict | None = None, use_responses_api: bool = False, authoritative_pricing: bool = False, max_output_tokens: int | None = None, supports_audio_input: bool = False, supports_cache_breakpoints: bool = False):
         self.name = name  # Full model name used by LiteLLM
         self.provider = provider # e.g., "gemini", "openai", "anthropic"
         self.supports_thinking = supports_thinking # True if model supports 'thinking' or 'reasoning_effort'
@@ -35,6 +35,10 @@ class AIModel:
         # Enforced for OpenAI models only: ask_ai refuses audio before sending
         # unless this is True. Other providers decide for themselves.
         self.supports_audio_input = supports_audio_input
+        # OpenAI's GPT-5.6 and later take an explicit prompt cache breakpoint on
+        # an input block, so a caller's cache_control marker is sent as one.
+        # Earlier models answer it with a 400. The Responses route reads this.
+        self.supports_cache_breakpoints = supports_cache_breakpoints
 
     @property
     def is_gemini(self) -> bool:
@@ -97,6 +101,7 @@ MODEL_CONFIG = {
         authoritative_pricing=True,
         max_output_tokens=128_000,
         supports_audio_input=True,
+        supports_cache_breakpoints=True,
     ),
     # GPT-6.2 Astra launched November 17, 2026. Same limits, efforts and prices as GPT-6.3 Astra;
     # effort none is rejected and tool calling requires Responses.
@@ -113,6 +118,7 @@ MODEL_CONFIG = {
         use_responses_api=True,
         authoritative_pricing=True,
         max_output_tokens=128_000,
+        supports_cache_breakpoints=True,
     ),
     # GPT-6.1 Terra launched October 26, 2026: mid-tier sibling of GPT-6.1 Sol at half the price.
     # 1,050,000 context, 128,000 max output; tools require Responses; default effort medium.
@@ -131,6 +137,7 @@ MODEL_CONFIG = {
         use_responses_api=True,
         authoritative_pricing=True,
         max_output_tokens=128_000,
+        supports_cache_breakpoints=True,
     ),
     # GPT-6.1 Sol: 1,050,000 context; tools require Responses; default effort medium.
     # https://developers.openai.com/api/docs/models/gpt-6.1-sol
@@ -146,6 +153,7 @@ MODEL_CONFIG = {
         use_responses_api=True,
         authoritative_pricing=True,
         max_output_tokens=128_000,
+        supports_cache_breakpoints=True,
     ),
     # GPT-6 Astra launched September 3, 2026. 1,050,000 context, 128,000 max output.
     # Sampling params are rejected; reasoning effort supports low/medium/high/xhigh/max.
@@ -160,6 +168,7 @@ MODEL_CONFIG = {
         pricing={"input": 10.00, "cached_input": 1.00, "output": 50.00},
         use_responses_api=True,
         authoritative_pricing=True,
+        supports_cache_breakpoints=True,
     ),
     # GPT-6 Sol (high-end) and Luna (cheap/fast) launched September 2026. 1,050,000 context, 128,000 max output.
     # Reasoning effort supports none/low/medium/high/xhigh/max (default medium); sampling params are rejected.
@@ -176,6 +185,7 @@ MODEL_CONFIG = {
         pricing={"input": 2.00, "cached_input": 0.20, "output": 10.00},
         use_responses_api=True,
         authoritative_pricing=True,
+        supports_cache_breakpoints=True,
     ),
     "gpt-6-luna": AIModel(
         name="openai/gpt-6-luna",
@@ -186,6 +196,7 @@ MODEL_CONFIG = {
         pricing={"input": 0.10, "cached_input": 0.01, "output": 0.50},
         use_responses_api=True,
         authoritative_pricing=True,
+        supports_cache_breakpoints=True,
     ),
     # gpt-5.6 family (Sol=flagship, Terra=mid, Luna=cheap/fast), preview launched July 2026.
     # 1M context, 128K max output. Same effort vocabulary as 5.5 (none/low/medium/high/xhigh).
@@ -195,21 +206,24 @@ MODEL_CONFIG = {
         provider="openai",
         supports_thinking=True,
         supported_params={"reasoning_effort", "stream", "tools", "tool_choice", "max_tokens", "max_completion_tokens"},
-        accepted_reasoning_efforts={"none", "low", "medium", "high", "xhigh"}
+        accepted_reasoning_efforts={"none", "low", "medium", "high", "xhigh"},
+        supports_cache_breakpoints=True,
     ),
     "gpt-5.6-terra": AIModel(
         name="openai/gpt-5.6-terra",
         provider="openai",
         supports_thinking=True,
         supported_params={"reasoning_effort", "stream", "tools", "tool_choice", "max_tokens", "max_completion_tokens"},
-        accepted_reasoning_efforts={"none", "low", "medium", "high", "xhigh"}
+        accepted_reasoning_efforts={"none", "low", "medium", "high", "xhigh"},
+        supports_cache_breakpoints=True,
     ),
     "gpt-5.6-luna": AIModel(
         name="openai/gpt-5.6-luna",
         provider="openai",
         supports_thinking=True,
         supported_params={"reasoning_effort", "stream", "tools", "tool_choice", "max_tokens", "max_completion_tokens"},
-        accepted_reasoning_efforts={"none", "low", "medium", "high", "xhigh"}
+        accepted_reasoning_efforts={"none", "low", "medium", "high", "xhigh"},
+        supports_cache_breakpoints=True,
     ),
     # gpt-5.5 uses a different effort vocabulary than 5.4/5.3/5: no "minimal", new "xhigh".
     "gpt-5.5": AIModel(

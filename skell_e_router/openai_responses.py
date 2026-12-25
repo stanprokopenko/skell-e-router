@@ -19,6 +19,10 @@ from .utils import RouterError, audio_parts, _AUDIO_MIME_TO_FORMAT
 MAX_INLINE_AUDIO_URL_BYTES = 50 * 1024 * 1024
 MAX_REQUEST_AUDIO_BYTES = 64 * 1024 * 1024
 
+# OpenAI saves at most four prefixes per request. Its automatic breakpoint, at
+# the end of the newest message, takes one of the four.
+MAX_CACHE_BREAKPOINTS = 3
+
 # Chat-completions `input_audio.format` to the media type of the data URL the
 # Responses API takes. flac is absent: OpenAI does not list it.
 _AUDIO_FORMAT_TO_MIME = {
@@ -120,6 +124,38 @@ def _check_part_shape(item) -> None:
         raise RouterError(code="INVALID_INPUT", message="Expected text or a content part dictionary.")
 
 
+def _mark_cache_breakpoints(messages: list[dict]) -> list[dict]:
+    """Move callers' ``cache_control`` markers onto OpenAI's own block key.
+
+    A marker sits on a content block, or on the message itself for a tool
+    result with plain text (the skell-e-agent CachePoint contract). Only user
+    and tool messages become input blocks, the one place OpenAI takes a
+    breakpoint. The newest ``MAX_CACHE_BREAKPOINTS`` markers are kept. OpenAI
+    has no one-hour lifetime, so a ``ttl`` is ignored and its default of 30
+    minutes applies. The caller's messages are never changed.
+    """
+    out = list(messages)
+    left = MAX_CACHE_BREAKPOINTS
+    for index in range(len(out) - 1, -1, -1):
+        message = out[index]
+        if left == 0 or message.get("role") not in ("user", "tool"):
+            continue
+        content = message.get("content")
+        blocks = [{"type": "text", "text": content}] if isinstance(content, str) and content else content
+        if not isinstance(blocks, list) or not blocks:
+            continue
+        marked = {i for i, block in enumerate(blocks) if isinstance(block, dict) and block.get("cache_control")}
+        if message.get("cache_control") and isinstance(blocks[-1], dict):
+            marked.add(len(blocks) - 1)
+        kept = sorted(marked)[-left:]
+        if kept:
+            left -= len(kept)
+            out[index] = {**message, "content": [
+                {**block, "prompt_cache_breakpoint": {"mode": "explicit"}} if i in kept else block
+                for i, block in enumerate(blocks)]}
+    return out
+
+
 class _ResponsesHandler(LiteLLMResponsesTransformationHandler):
     """LiteLLM's conversion, minus its fallback of sending unknown parts as text.
 
@@ -127,7 +163,12 @@ class _ResponsesHandler(LiteLLMResponsesTransformationHandler):
     to ``super()``. LiteLLM adds parameters to these between releases
     (``drop_params`` in 1.106.0, ``target_trims_breakpoints`` later) and
     passes them on every call.
+
+    ``cache_breakpoints`` is for models that take ``prompt_cache_breakpoint``.
+    LiteLLM 1.100.1 drops the key from the blocks it converts.
     """
+
+    cache_breakpoints = False
 
     def _convert_content_to_responses_format(self, content, role, *args, **kwargs):
         if not isinstance(content, list):
@@ -150,7 +191,15 @@ class _ResponsesHandler(LiteLLMResponsesTransformationHandler):
                                  "OpenAI's Responses API."),
                         details={"part_type": part_type},
                     )
-            result.extend(super()._convert_content_to_responses_format([item], role, *args, **kwargs))
+            breakpoint_ = None
+            if self.cache_breakpoints and isinstance(item, dict):
+                breakpoint_ = item.get("prompt_cache_breakpoint")
+                item = {key: value for key, value in item.items()
+                        if key not in ("cache_control", "prompt_cache_breakpoint")}
+            converted = super()._convert_content_to_responses_format([item], role, *args, **kwargs)
+            if breakpoint_ and converted:
+                converted[-1] = {**converted[-1], "prompt_cache_breakpoint": breakpoint_}
+            result.extend(converted)
         return result
 
 
@@ -228,7 +277,10 @@ def complete_openai_responses(model, messages, **kwargs):
     LiteLLM's chat bridge has a single pending reasoning slot. Read raw output
     here before using that bridge's conversion for the ordinary response fields.
     """
+    ai_model = MODEL_CONFIG.get(f"openai/{model.rpartition('/')[2]}")
+    cache_breakpoints = ai_model is not None and ai_model.supports_cache_breakpoints
     handler = _ResponsesHandler()
+    handler.cache_breakpoints = cache_breakpoints
     options = dict(kwargs)
     transport = {key: options.pop(key) for key in (
         "api_key", "api_base", "timeout", "max_retries", "client", "extra_headers",
@@ -250,6 +302,8 @@ def complete_openai_responses(model, messages, **kwargs):
             raise RouterError(code="INVALID_INPUT", message="Message content must be text or a list of parts.")
         for item in content if isinstance(content, list) else ():
             _check_part_shape(item)
+    if cache_breakpoints:
+        messages = _mark_cache_breakpoints(messages)
     request = _responses_request(handler, model.replace("/responses/", "/", 1), messages, options)
     # The real Responses call creates its own logger and receives the caller's
     # transport objects without copying them.

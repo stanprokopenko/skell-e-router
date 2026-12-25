@@ -6,6 +6,8 @@
 
 **Fixed:** a reply OpenAI cut off was reported as a normal finish unless the cause was the token cap or the content filter. `finish_reason` now carries OpenAI's own reason, such as `max_messages`, or `incomplete` when OpenAI gives none. `length` and `content_filter` are unchanged.
 
+**Added:** a caller's `cache_control` marker on a user or tool message now reaches OpenAI as `prompt_cache_breakpoint` on GPT-5.6 and later (`AIModel.supports_cache_breakpoints`). Before, it was dropped. From GPT-5.6 on, OpenAI saves the prefix at the end of the newest message only, so an agent that ends each request with a throwaway reminder paid for its whole conversation again every time. Requests without a marker, and requests to models without the flag, are unchanged.
+
 ## 3.64.0 - 2026-12-22
 
 This is the first release from `main` since 3.63.0. It includes everything listed under 3.63.1, which only went out inside Solar Sailer's `3.63.1+solar1` to `+solar3` wheels. Those wheels have none of the changes in this section.
