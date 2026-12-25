@@ -121,21 +121,30 @@ def test_openai_sends_nothing_for_a_removal(captured_bodies):
     assert removal == _gpt(captured_bodies, _history(change=None))
 
 
-def test_two_changes_and_one_at_the_end(wire, captured_bodies):
-    second = {"role": "tool_changes", "add": [_tool("split", "Splits.")]}
-    messages = [*_history(), second]
-    body, _ = _claude(wire, messages)
+# Claude and GPT stand in tests of their own: ``captured_bodies`` replaces httpx for the whole
+# process, and Anthropic's SDK before 1.0 sends through httpx too.
+TWO_CHANGES = [*_history(), {"role": "tool_changes", "add": [_tool("split", "Splits.")]}]
+
+
+def test_claude_two_changes_and_one_at_the_end(wire):
+    body, _ = _claude(wire, TWO_CHANGES)
     assert [m["role"] for m in body["messages"]] == ["user", "system", "assistant", "user", "system"]
-    items = _items(_gpt(captured_bodies, messages))
+
+
+def test_openai_two_changes_and_one_at_the_end(captured_bodies):
+    items = _items(_gpt(captured_bodies, TWO_CHANGES))
     assert [i for i, item in enumerate(items) if item["type"] == "additional_tools"] == [1, 6]
 
 
-def test_a_stream_sends_the_same_request(wire, captured_bodies):
+def test_claude_a_stream_sends_the_same_request(wire):
     """The answer is not read, only what leaves."""
     plain, betas = _claude(wire, _history())
     with ask_ai(CLAUDE, _history(), "Be brief.", tools=SHORT, enable_caching=True, max_tokens=100, config=KEYS, stream=True):
         pass
     assert wire.sent[-1] == {**plain, "stream": True} and wire.headers[-1] == betas
+
+
+def test_openai_a_stream_sends_the_same_request(captured_bodies):
     plain = _gpt(captured_bodies, _history())
     captured_bodies.clear()
     with contextlib.suppress(RouterError):  # the stand-in's answer is no stream
@@ -146,10 +155,16 @@ def test_a_stream_sends_the_same_request(wire, captured_bodies):
     assert streamed["input"] == plain["input"] and streamed["tools"] == plain["tools"]
 
 
-def test_the_callers_messages_stay_as_they_are(wire, captured_bodies):
+def test_claude_the_callers_messages_stay_as_they_are(wire):
     messages = _history()
     before = copy.deepcopy(messages)
     _claude(wire, messages)
+    assert messages == before
+
+
+def test_openai_the_callers_messages_stay_as_they_are(captured_bodies):
+    messages = _history()
+    before = copy.deepcopy(messages)
     _gpt(captured_bodies, messages)
     assert messages == before
 
