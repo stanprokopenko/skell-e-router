@@ -54,6 +54,11 @@ def _gpt(bodies, messages, alias=GPT):
     return body
 
 
+def _items(body):
+    """The conversation. LiteLLM 1.114 can put the system text in front of it, as a message of its own."""
+    return [item for item in body["input"] if item.get("role") != "system"]
+
+
 def test_the_models_that_take_tool_changes():
     assert {alias for alias, model in MODEL_CONFIG.items()
             if model.supports_late_tools and "/" not in alias} == SUPPORTED
@@ -92,9 +97,9 @@ def test_claude_keeps_the_callers_betas(wire):
 
 def test_openai_gets_an_item_between_the_messages(captured_bodies):
     body = _gpt(captured_bodies, _history())
-    assert [item.get("type") for item in body["input"]] == [
+    assert [item.get("type") for item in _items(body)] == [
         "message", "additional_tools", "message", "function_call", "function_call_output", "message"]
-    item = body["input"][1]
+    item = _items(body)[1]
     assert item["role"] == "developer"
     # The tool looks the way it would in the list at the start.
     ask_ai(GPT, "hi", tools=[FULL], config=KEYS, reasoning_effort="low")
@@ -105,9 +110,9 @@ def test_openai_gets_an_item_between_the_messages(captured_bodies):
 def test_openai_the_item_is_the_only_difference(captured_bodies):
     changed = _gpt(captured_bodies, _history())
     plain = _gpt(captured_bodies, _history(change=None))
-    del changed["input"][1]
+    changed["input"] = [item for item in changed["input"] if item.get("type") != "additional_tools"]
     assert changed == plain
-    assert changed["instructions"] == "Be brief."
+    assert str(changed).count("Be brief.") == 1
 
 
 def test_openai_sends_nothing_for_a_removal(captured_bodies):
@@ -120,7 +125,7 @@ def test_two_changes_and_one_at_the_end(wire, captured_bodies):
     messages = [*_history(), second]
     body, _ = _claude(wire, messages)
     assert [m["role"] for m in body["messages"]] == ["user", "system", "assistant", "user", "system"]
-    items = _gpt(captured_bodies, messages)["input"]
+    items = _items(_gpt(captured_bodies, messages))
     assert [i for i, item in enumerate(items) if item["type"] == "additional_tools"] == [1, 6]
 
 
