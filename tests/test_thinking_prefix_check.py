@@ -10,9 +10,9 @@ import json
 import pytest
 
 anthropic = pytest.importorskip("anthropic")
-try:  # anthropic 1.x
+if int(anthropic.__version__.split(".")[0]) >= 1:  # both can be installed, the SDK takes only its own
     import httpx2 as httpx
-except ImportError:
+else:
     import httpx
 
 from skell_e_router import RouterError, anthropic_direct, ask_ai
