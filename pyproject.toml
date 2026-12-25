@@ -13,7 +13,9 @@ dependencies = [
     "litellm[mcp]>=1.100.1,!=1.107.0",
     "tenacity>=8.0.0",
     "google-genai>=1.0.0",  # Required for Gemini Deep Research Agent and direct SDK path
-    "anthropic>=0.39.0",  # Required for direct Anthropic SDK path
+    # Direct Anthropic SDK path. 0.77.0 is the first that takes output_config (reasoning_effort).
+    # Majors 1 and 2 each broke calls, so raise the limit only with the next one in tested-versions.
+    "anthropic>=0.77.0,<3",
     "brotli>=1.2.0",  # httpx needs >=1.2.0 to decode brotli-compressed Anthropic replies
     "openai>=1.60.0",  # Required for direct OpenAI image-generation path
     "requests>=2.25.0",  # Required for citation URL resolution
@@ -22,7 +24,7 @@ dependencies = [
 [tool.hatch.build.targets.wheel]
 packages = ["skell_e_router"]
 
-# The one list of versions the suite must pass on before a merge or a release.
+# The one list of versions the suite must pass on before a merge or a release, oldest first.
 # scripts/test_litellm_versions.py reads it, on GitHub and on a developer's PC.
 [tool.skell-e-router.tested-versions]
 litellm = [
@@ -33,4 +35,9 @@ litellm = [
 google-genai = [
     "2.23.0",  # Solar Sailer and the shared Python on Stan's PC
     "3.12.0",  # what a fresh install gets
+]
+anthropic = [
+    "0.77.0",  # the minimum above
+    "1.5.0",  # Solar Sailer and the shared Python on Stan's PC
+    "2.25.0",  # what a fresh install gets
 ]

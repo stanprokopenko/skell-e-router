@@ -1375,6 +1375,12 @@ response = ask_ai("claude-sonnet-4-6", "Complex task", thinking={"type": "enable
 
 **Anthropic constraint:** When thinking is enabled or adaptive, the router automatically forces `temperature=1` and drops `top_p` below 0.95.
 
+### Temperature and Anthropic's API version
+
+Only `claude-haiku-4-5`, `claude-sonnet-4-6`, `claude-opus-4-5` and `claude-opus-4-6` take a `temperature`. For every other Claude model the router leaves it out, and the call runs at Anthropic's default of 1.0.
+
+Direct Claude calls name Anthropic's API version 2023-06-01 (`anthropic_direct.ANTHROPIC_API_VERSION`), whatever version the installed SDK defaults to. A caller cannot change it: the router's value beats an `anthropic-version` in the SDK's `ANTHROPIC_CUSTOM_HEADERS` variable, and the router keeps one client per API key. `betas` works as before. The newer version, 2026-10-21, answers 400 to `temperature`, `top_p` and `top_k` on every model and has no replacement for them. To move to it, first take `temperature` out of the four models' `supported_params`. They then sample at 1.0, and `temperature=0` no longer gives steadier answers.
+
 ### Betas
 
 Pass beta feature flags via the `betas` parameter, which maps to the `anthropic-beta` header:

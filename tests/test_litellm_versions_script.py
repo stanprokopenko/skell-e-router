@@ -6,6 +6,7 @@ warning, tested only the pyproject minimum and exited 0.
 
 import importlib.util
 import json
+import re
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -14,7 +15,8 @@ import pytest
 from tests import conftest
 
 SCRIPT = Path(__file__).resolve().parent.parent / "scripts" / "test_litellm_versions.py"
-LISTED = {"litellm": ["1.100.1", "1.106.6"], "google-genai": ["2.23.0", "3.12.0"]}
+LISTED = {"litellm": ["1.100.1", "1.106.6"], "google-genai": ["2.23.0", "3.12.0"], "anthropic": ["0.77.0", "2.25.0"]}
+MINIMUMS = {"litellm": "1.100.1", "anthropic": "0.77.0"}
 
 
 def finished(env, code=0, passed=3):
@@ -40,42 +42,62 @@ def script(monkeypatch):
         return "/".join(combination)
 
     monkeypatch.setattr(module, "tested_versions", lambda: LISTED)
-    monkeypatch.setattr(module, "minimum_version", lambda: "1.100.1")
+    monkeypatch.setattr(module, "minimum_version", MINIMUMS.get)
     monkeypatch.setattr(module, "skell_e_web_version", lambda: None)
     monkeypatch.setattr(module, "environment", environment)
     monkeypatch.setattr(module, "show", lambda command, env, **kwargs: finished(env))
     return module
 
 
-def test_the_real_list_covers_the_minimum_litellm():
+def test_the_real_list_covers_the_minimums():
     script = load_script()
 
     versions = script.tested_versions()
-    assert script.minimum_version() in versions["litellm"]
+    for library in ("litellm", "anthropic"):
+        assert script.minimum_version(library) in versions[library]
     assert versions["google-genai"]
 
 
-def test_runs_every_litellm_with_every_google_genai(script, tmp_path):
+def test_every_listed_anthropic_sdk_is_one_the_router_accepts():
+    """A major above the limit in pyproject.toml would be tested and never installed."""
+    script = load_script()
+    limit = re.search(r"^anthropic>=[\w.]+,<(\d+)$", "\n".join(script.pyproject()["project"]["dependencies"]),
+                      re.MULTILINE).group(1)
+    assert int(script.tested_versions()["anthropic"][-1].split(".")[0]) == int(limit) - 1
+
+
+@pytest.mark.parametrize("library", ["litellm", "google-genai", "anthropic"])
+def test_the_real_list_is_oldest_first(library):
+    """The script takes the last entry as the newest."""
+    versions = load_script().tested_versions()[library]
+    assert versions == sorted(versions, key=lambda version: [int(part) for part in version.split(".")])
+
+
+def test_runs_every_litellm_with_every_google_genai_and_each_older_anthropic_once(script, tmp_path):
     assert script.main(["--venv-dir", str(tmp_path)]) == 0
-    assert script.tested == [("1.100.1", "2.23.0"), ("1.100.1", "3.12.0"),
-                             ("1.106.6", "2.23.0"), ("1.106.6", "3.12.0")]
+    assert script.tested == [("1.100.1", "2.23.0", "2.25.0"), ("1.100.1", "3.12.0", "2.25.0"),
+                             ("1.106.6", "2.23.0", "2.25.0"), ("1.106.6", "3.12.0", "2.25.0"),
+                             ("1.106.6", "3.12.0", "0.77.0")]
 
 
 def test_an_extra_litellm_runs_on_top_of_the_list(script, tmp_path):
     assert script.main(["--venv-dir", str(tmp_path), "--also", "1.114.2"]) == 0
-    assert len(script.tested) == 6
-    assert ("1.114.2", "3.12.0") in script.tested
+    assert len(script.tested) == 7
+    assert ("1.114.2", "3.12.0", "2.25.0") in script.tested
+    # Regression: the older Anthropic SDK moved to the extra LiteLLM, and its listed run was gone.
+    assert [run for run in script.tested if run[2] == "0.77.0"] == [("1.106.6", "3.12.0", "0.77.0")]
 
 
 def test_one_combination_can_run_alone_and_says_it_is_partial(script, tmp_path, capsys):
-    assert script.main(["--venv-dir", str(tmp_path), "--litellm", "1.106.6", "--google-genai", "2.23.0"]) == 0
-    assert script.tested == [("1.106.6", "2.23.0")]
+    assert script.main(["--venv-dir", str(tmp_path), "--litellm", "1.106.6", "--google-genai", "2.23.0",
+                        "--anthropic", "0.77.0"]) == 0
+    assert script.tested == [("1.106.6", "2.23.0", "0.77.0")]
     assert "does not cover the whole list and suite" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("name, version", [("minimum_version", "1.99.0"), ("skell_e_web_version", "1.107.1")])
 def test_stops_when_the_list_misses_a_version_that_ships(script, monkeypatch, tmp_path, capsys, name, version):
-    monkeypatch.setattr(script, name, lambda: version)
+    monkeypatch.setattr(script, name, lambda *library: version)
 
     with pytest.raises(SystemExit) as stopped:
         script.main(["--venv-dir", str(tmp_path), "--also", version])
@@ -87,24 +109,25 @@ def test_stops_when_the_list_misses_a_version_that_ships(script, monkeypatch, tm
 
 def test_one_failing_combination_fails_the_run(script, monkeypatch, tmp_path, capsys):
     monkeypatch.setattr(script, "show", lambda command, env, **kwargs: finished(
-        env, code=int(command[0] == "1.106.6/2.23.0")))
+        env, code=int(command[0] == "1.106.6/2.23.0/2.25.0")))
 
     assert script.main(["--venv-dir", str(tmp_path)]) == 1
-    assert "LiteLLM 1.106.6 with google-genai 2.23.0, remote model list: FAILED" in capsys.readouterr().out
-    assert len(script.tested) == 4
+    assert ("LiteLLM 1.106.6 with google-genai 2.23.0 and anthropic 2.25.0, remote model list: FAILED"
+            in capsys.readouterr().out)
+    assert len(script.tested) == 5
 
 
 def test_the_github_matrix_holds_the_same_combinations(script, capsys):
     assert script.main(["--list-json"]) == 0
 
     matrix = json.loads(capsys.readouterr().out)
-    assert matrix["include"][0] == {"litellm": "1.100.1", "google_genai": "2.23.0"}
-    assert len(matrix["include"]) == 4
+    assert matrix["include"][0] == {"litellm": "1.100.1", "google_genai": "2.23.0", "anthropic": "2.25.0"}
+    assert len(matrix["include"]) == 5
     assert script.tested == []
 
 
 @pytest.mark.parametrize("arguments", [["--list-json"], ["--venv-dir", "unused"]], ids=["list", "run"])
-@pytest.mark.parametrize("name", ["litellm", "google-genai"])
+@pytest.mark.parametrize("name", ["litellm", "google-genai", "anthropic"])
 @pytest.mark.parametrize("versions", [[], None, "3.12.0"], ids=["empty", "missing", "not a list"])
 def test_a_library_without_versions_stops_the_script(script, monkeypatch, capsys, arguments, name, versions):
     """Regression: an empty google-genai list made zero combinations, and zero failures counted as a pass."""
@@ -126,7 +149,7 @@ def test_a_run_that_passed_no_test_is_a_failure(script, monkeypatch, tmp_path, c
 
     assert script.main(["--venv-dir", str(tmp_path)]) == 1
     output = capsys.readouterr().out
-    assert output.count("FAILED, no test passed") == 8
+    assert output.count("FAILED, no test passed") == 10
     assert ": passed" not in output
 
 
@@ -216,19 +239,19 @@ def test_each_combination_runs_on_both_model_lists(script, monkeypatch, tmp_path
     monkeypatch.setattr(script, "show", lambda command, env, **kwargs: runs.append(
         (command[0], env["SKELL_E_ROUTER_EXPECT_MODEL_LIST"], env["LITELLM_LOCAL_MODEL_COST_MAP"])) or finished(env))
 
-    assert script.main(["--venv-dir", str(tmp_path), "--google-genai", "3.12.0"]) == 0
-    assert runs == [("1.100.1/3.12.0", "remote", "False"), ("1.100.1/3.12.0", "local", "True"),
-                    ("1.106.6/3.12.0", "remote", "False"), ("1.106.6/3.12.0", "local", "True")]
+    assert script.main(["--venv-dir", str(tmp_path), "--google-genai", "3.12.0", "--anthropic", "2.25.0"]) == 0
+    assert runs == [("1.100.1/3.12.0/2.25.0", "remote", "False"), ("1.100.1/3.12.0/2.25.0", "local", "True"),
+                    ("1.106.6/3.12.0/2.25.0", "remote", "False"), ("1.106.6/3.12.0/2.25.0", "local", "True")]
 
 
 def test_one_failing_model_list_fails_the_run(script, monkeypatch, tmp_path, capsys):
     monkeypatch.setattr(script, "show", lambda command, env, **kwargs: finished(env, code=int(
-        command[0] == "1.106.6/2.23.0" and env["SKELL_E_ROUTER_EXPECT_MODEL_LIST"] == "local")))
+        command[0] == "1.106.6/2.23.0/2.25.0" and env["SKELL_E_ROUTER_EXPECT_MODEL_LIST"] == "local")))
 
     assert script.main(["--venv-dir", str(tmp_path)]) == 1
     output = capsys.readouterr().out
-    assert "LiteLLM 1.106.6 with google-genai 2.23.0, local model list: FAILED" in output
-    assert "LiteLLM 1.106.6 with google-genai 2.23.0, remote model list: passed" in output
+    assert "LiteLLM 1.106.6 with google-genai 2.23.0 and anthropic 2.25.0, local model list: FAILED" in output
+    assert "LiteLLM 1.106.6 with google-genai 2.23.0 and anthropic 2.25.0, remote model list: passed" in output
 
 
 @pytest.mark.parametrize("thread_alive, stops", [(True, True), (False, False)], ids=["still installing", "installed"])
