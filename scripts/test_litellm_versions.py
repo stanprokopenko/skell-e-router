@@ -63,9 +63,15 @@ class Combination(NamedTuple):
         return f"LiteLLM {self.litellm} with google-genai {self.google_genai} and anthropic {self.anthropic}"
 
 
-def combinations(litellm: list[str], google_genai: list[str], anthropic: list[str]) -> list[Combination]:
-    """Every LiteLLM with every google-genai, then each older Anthropic SDK once."""
-    return [*(Combination(lite, genai, anthropic[-1]) for lite in litellm for genai in google_genai),
+def combinations(litellm: list[str], google_genai: list[str], anthropic: list[str],
+                 also: list[str]) -> list[Combination]:
+    """Every LiteLLM with every google-genai, then each older Anthropic SDK once.
+
+    ``also`` holds extra LiteLLM versions. The older SDKs stay on the last one in
+    ``litellm``, so an extra version adds runs and never replaces one.
+    """
+    return [*(Combination(lite, genai, anthropic[-1])
+              for lite in dict.fromkeys([*litellm, *also]) for genai in google_genai),
             *(Combination(litellm[-1], google_genai[-1], older) for older in anthropic[:-1])]
 
 
@@ -205,10 +211,10 @@ def main(argv=None) -> int:
     if missing:
         parser.error(f"[tool.skell-e-router.tested-versions] in pyproject.toml misses {' and '.join(missing)}. "
                      "Add it there.")
-    litellm_versions = list(dict.fromkeys([*(args.litellm or listed["litellm"]), *args.also]))
+    litellm_versions = list(dict.fromkeys(args.litellm or listed["litellm"]))
     genai_versions = list(dict.fromkeys(args.google_genai or listed["google-genai"]))
     anthropic_versions = list(dict.fromkeys(args.anthropic or listed["anthropic"]))
-    selected = combinations(litellm_versions, genai_versions, anthropic_versions)
+    selected = combinations(litellm_versions, genai_versions, anthropic_versions, args.also)
 
     if args.list_json:
         print(json.dumps({"include": [combination._asdict() for combination in selected]}))

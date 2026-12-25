@@ -63,9 +63,14 @@ def test_every_listed_anthropic_sdk_is_one_the_router_accepts():
     script = load_script()
     limit = re.search(r"^anthropic>=[\w.]+,<(\d+)$", "\n".join(script.pyproject()["project"]["dependencies"]),
                       re.MULTILINE).group(1)
-    majors = [int(version.split(".")[0]) for version in script.tested_versions()["anthropic"]]
-    assert max(majors) == int(limit) - 1
-    assert majors == sorted(majors)
+    assert int(script.tested_versions()["anthropic"][-1].split(".")[0]) == int(limit) - 1
+
+
+@pytest.mark.parametrize("library", ["litellm", "google-genai", "anthropic"])
+def test_the_real_list_is_oldest_first(library):
+    """The script takes the last entry as the newest."""
+    versions = load_script().tested_versions()[library]
+    assert versions == sorted(versions, key=lambda version: [int(part) for part in version.split(".")])
 
 
 def test_runs_every_litellm_with_every_google_genai_and_each_older_anthropic_once(script, tmp_path):
@@ -79,6 +84,8 @@ def test_an_extra_litellm_runs_on_top_of_the_list(script, tmp_path):
     assert script.main(["--venv-dir", str(tmp_path), "--also", "1.114.2"]) == 0
     assert len(script.tested) == 7
     assert ("1.114.2", "3.12.0", "2.25.0") in script.tested
+    # Regression: the older Anthropic SDK moved to the extra LiteLLM, and its listed run was gone.
+    assert [run for run in script.tested if run[2] == "0.77.0"] == [("1.106.6", "3.12.0", "0.77.0")]
 
 
 def test_one_combination_can_run_alone_and_says_it_is_partial(script, tmp_path, capsys):

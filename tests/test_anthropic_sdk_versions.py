@@ -159,6 +159,7 @@ def test_a_dropped_connection_keeps_its_category(monkeypatch, exception, categor
     sdk = importlib.import_module("anthropic._base_client")
     transport = getattr(sdk, "httpx2", None) or sdk.httpx
     error = getattr(transport, exception)("cut")
+    monkeypatch.setattr(anthropic_direct, "_client_cache", {})
     client = anthropic_direct._get_anthropic_client("test-key").with_options(max_retries=0)
     monkeypatch.setattr(anthropic_direct, "_get_anthropic_client", lambda key: client)
 
