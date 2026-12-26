@@ -742,8 +742,10 @@ def _construct_messages(user_input: str | list[dict], system_message: str = None
         else:
             messages.append({"role": "user", "content": user_input})
     elif isinstance(user_input, list):
-        # Ensure all items in the list are dictionaries with 'role' and 'content'
-        if all(isinstance(msg, dict) and 'role' in msg and 'content' in msg for msg in user_input):
+        # Ensure all items in the list are dictionaries with 'role' and 'content'.
+        # A tool_changes message has no content, see _check_tool_changes.
+        if all(isinstance(msg, dict) and 'role' in msg and ('content' in msg or msg['role'] == 'tool_changes')
+               for msg in user_input):
             messages.extend(user_input)
         else:
             raise RouterError(
@@ -1412,6 +1414,50 @@ def _openai_reasoning_items(msg: dict) -> list[dict]:
     return items
 
 
+def _check_tool_changes(ai_model: AIModel, model_alias: str, messages: list[dict], use_direct: bool) -> None:
+    """Refuse a ``tool_changes`` message the model, the route or its place does not allow.
+
+    ``{"role": "tool_changes", "add": [<entries as in tools=>], "remove": [<names>]}``
+    changes the tools from that point of the conversation on, and everything
+    in front of it can still be read from the cache. An added tool with the
+    name of an earlier one replaces it.
+
+    The rules are Anthropic's, and the same for OpenAI, so a conversation can
+    change its model: behind a user or tool message, and in front of an
+    assistant message or at the end. Runs before any request.
+    """
+    places = [i for i, message in enumerate(messages) if message.get("role") == "tool_changes"]
+    if not places:
+        return
+    if not ai_model.supports_late_tools:
+        raise RouterError(code="INVALID_INPUT",
+                          message=f"{model_alias} does not take tool changes in the middle of a conversation.",
+                          details={"role": "tool_changes"})
+    if ai_model.is_anthropic and not use_direct:
+        raise RouterError(code="INVALID_INPUT",
+                          message="Tool changes need the direct Anthropic SDK path. Remove direct_sdk=False.",
+                          details={"role": "tool_changes"})
+    for i in places:
+        add, remove = messages[i].get("add") or [], messages[i].get("remove") or []
+        if (not (add or remove) or messages[i].get("content")
+                or not isinstance(add, list) or not isinstance(remove, list)
+                or not all(isinstance(name, str) and name for name in remove)
+                or not all(isinstance(tool, dict) and tool.get("type") == "function"
+                           and isinstance(tool.get("function"), dict) and tool["function"].get("name")
+                           for tool in add)):
+            raise RouterError(code="INVALID_INPUT",
+                              message=("A tool_changes message needs function tools in 'add' or tool names in "
+                                       "'remove', and no content."),
+                              details={"role": "tool_changes"})
+        before = messages[i - 1].get("role") if i else None
+        after = messages[i + 1].get("role") if i + 1 < len(messages) else None
+        if before not in ("user", "tool") or after not in ("assistant", None):
+            raise RouterError(code="INVALID_INPUT",
+                              message=("A tool_changes message must stand behind a user or tool message, and in "
+                                       "front of an assistant message or at the end."),
+                              details={"role": "tool_changes", "before": before, "after": after})
+
+
 def without_cache_control(messages: list[dict]) -> list[dict]:
     """Copies of the messages without ``cache_control``, on the message or its content blocks."""
     def clean(value):
@@ -1720,7 +1766,8 @@ def _ask_ai_direct_anthropic(ai_model: AIModel, messages: list[dict], api_key: s
     system_prompt, converted_messages = _convert_messages_for_anthropic(messages)
     if enable_caching:
         system_prompt, converted_messages = _apply_cache_control(system_prompt, converted_messages)
-    params, extra_headers = _build_create_params(ai_model, kwargs)
+    params, extra_headers = _build_create_params(
+        ai_model, kwargs, tool_changes=any(msg["role"] == "tool_changes" for msg in messages))
 
     _print_request_details(messages, kwargs, ai_model.name + " (direct)", verbosity)
 
@@ -1893,6 +1940,7 @@ def ask_ai(model_alias: str, user_input: str | list[dict], system_message: str =
     # Direct SDK path for Gemini models (bypasses LiteLLM overhead).
     # direct_sdk=True/False overrides the model default; None falls back to ai_model.use_direct_sdk.
     use_direct = direct_sdk if direct_sdk is not None else ai_model.use_direct_sdk
+    _check_tool_changes(ai_model, model_alias, messages, use_direct)
     if use_direct and ai_model.is_gemini:
         return _ask_ai_direct_gemini(ai_model, messages, api_key, verbosity, rich_response, config, kwargs,
                                      max_attempts=max_attempts)

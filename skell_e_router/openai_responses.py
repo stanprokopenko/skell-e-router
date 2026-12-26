@@ -201,6 +201,27 @@ class _ResponsesHandler(LiteLLMResponsesTransformationHandler):
 
     cache_breakpoints = False
 
+    def convert_chat_completion_messages_to_responses_api(self, messages, *args, **kwargs):
+        """LiteLLM does not know ``tool_changes``. The messages in front of one and
+        behind it are converted on their own, and OpenAI's ``additional_tools``
+        item goes between them. OpenAI has no way to withdraw a tool there: one
+        named in ``remove`` can still be called."""
+        places = [i for i, message in enumerate(messages) if message.get("role") == "tool_changes"]
+        if not places:
+            return super().convert_chat_completion_messages_to_responses_api(messages, *args, **kwargs)
+        items, instructions, start = [], [], 0
+        for end in [*places, len(messages)]:
+            converted, text = super().convert_chat_completion_messages_to_responses_api(
+                messages[start:end], *args, **kwargs)
+            items.extend(converted)
+            instructions.append(text)
+            added = messages[end].get("add") if end < len(messages) else None
+            if added:
+                items.append({"type": "additional_tools", "role": "developer",
+                              "tools": self._convert_tools_to_responses_format(added)})
+            start = end + 1
+        return items, " ".join(filter(None, instructions)) or None
+
     def _convert_content_to_responses_format(self, content, role, *args, **kwargs):
         if not isinstance(content, list):
             return super()._convert_content_to_responses_format(content, role, *args, **kwargs)

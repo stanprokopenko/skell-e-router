@@ -2,7 +2,7 @@
 #--------------------
 
 class AIModel:
-    def __init__(self, name: str, provider: str, supports_thinking: bool, supported_params: set[str], accepted_reasoning_efforts: set[str] | None = None, accepted_tool_choices: set[str] | None = None, use_direct_sdk: bool = False, api_base: str | None = None, pricing: dict | None = None, extra_body: dict | None = None, use_responses_api: bool = False, authoritative_pricing: bool = False, max_output_tokens: int | None = None, supports_audio_input: bool = False, supports_cache_breakpoints: bool = False, thinks_by_default: bool = False):
+    def __init__(self, name: str, provider: str, supports_thinking: bool, supported_params: set[str], accepted_reasoning_efforts: set[str] | None = None, accepted_tool_choices: set[str] | None = None, use_direct_sdk: bool = False, api_base: str | None = None, pricing: dict | None = None, extra_body: dict | None = None, use_responses_api: bool = False, authoritative_pricing: bool = False, max_output_tokens: int | None = None, supports_audio_input: bool = False, supports_cache_breakpoints: bool = False, thinks_by_default: bool = False, supports_late_tools: bool = False):
         self.name = name  # Full model name used by LiteLLM
         self.provider = provider # e.g., "gemini", "openai", "anthropic"
         self.supports_thinking = supports_thinking # True if model supports 'thinking' or 'reasoning_effort'
@@ -45,6 +45,12 @@ class AIModel:
         # parameter. See the table "no field" in Anthropic's thinking configuration:
         # https://platform.claude.com/docs/en/build-with-claude/thinking/reference/configuration
         self.thinks_by_default = thinks_by_default
+        # Takes a ``tool_changes`` message: tools added, given a new text or
+        # withdrawn in the middle of a conversation, so the cached start stays.
+        # Anthropic publishes the list of models. OpenAI publishes none, so an
+        # OpenAI model gets the flag only after a live call. False switches the
+        # feature off for one model.
+        self.supports_late_tools = supports_late_tools
 
     @property
     def is_gemini(self) -> bool:
@@ -108,6 +114,7 @@ MODEL_CONFIG = {
         max_output_tokens=128_000,
         supports_audio_input=True,
         supports_cache_breakpoints=True,
+        supports_late_tools=True,
     ),
     # GPT-6.2 Astra launched November 17, 2026. Same limits, efforts and prices as GPT-6.3 Astra;
     # effort none is rejected and tool calling requires Responses.
@@ -125,6 +132,7 @@ MODEL_CONFIG = {
         authoritative_pricing=True,
         max_output_tokens=128_000,
         supports_cache_breakpoints=True,
+        supports_late_tools=True,
     ),
     # GPT-6.1 Terra launched October 26, 2026: mid-tier sibling of GPT-6.1 Sol at half the price.
     # 1,050,000 context, 128,000 max output; tools require Responses; default effort medium.
@@ -144,6 +152,7 @@ MODEL_CONFIG = {
         authoritative_pricing=True,
         max_output_tokens=128_000,
         supports_cache_breakpoints=True,
+        supports_late_tools=True,
     ),
     # GPT-6.1 Sol: 1,050,000 context; tools require Responses; default effort medium.
     # https://developers.openai.com/api/docs/models/gpt-6.1-sol
@@ -160,6 +169,7 @@ MODEL_CONFIG = {
         authoritative_pricing=True,
         max_output_tokens=128_000,
         supports_cache_breakpoints=True,
+        supports_late_tools=True,
     ),
     # GPT-6 Astra launched September 3, 2026. 1,050,000 context, 128,000 max output.
     # Sampling params are rejected; reasoning effort supports low/medium/high/xhigh/max.
@@ -177,6 +187,7 @@ MODEL_CONFIG = {
         use_responses_api=True,
         authoritative_pricing=True,
         supports_cache_breakpoints=True,
+        supports_late_tools=True,
     ),
     # GPT-6 Sol (high-end) and Luna (cheap/fast) launched September 2026. 1,050,000 context, 128,000 max output.
     # Reasoning effort supports none/low/medium/high/xhigh/max (default medium); sampling params are rejected.
@@ -196,6 +207,7 @@ MODEL_CONFIG = {
         use_responses_api=True,
         authoritative_pricing=True,
         supports_cache_breakpoints=True,
+        supports_late_tools=True,
     ),
     "gpt-6-luna": AIModel(
         name="openai/gpt-6-luna",
@@ -209,6 +221,7 @@ MODEL_CONFIG = {
         use_responses_api=True,
         authoritative_pricing=True,
         supports_cache_breakpoints=True,
+        supports_late_tools=True,
     ),
     # gpt-5.6 family (Sol=flagship, Terra=mid, Luna=cheap/fast), preview launched July 2026.
     # 1M context, 128K max output. Same effort vocabulary as 5.5 (none/low/medium/high/xhigh).
@@ -465,6 +478,7 @@ MODEL_CONFIG = {
         use_direct_sdk=True,
         max_output_tokens=128000,
         thinks_by_default=True,
+        supports_late_tools=True,
     ),
     # Opus 5.5: adaptive thinking always on; default effort medium. No sampling
     # params or thinking budgets. Forced tool choices fall back to auto.
@@ -479,6 +493,7 @@ MODEL_CONFIG = {
         use_direct_sdk=True,
         max_output_tokens=128000,
         thinks_by_default=True,
+        supports_late_tools=True,
     ),
     # Fable 5.2: released 2026-11-09. Drop-in successor to Fable 5.1 with the same API
     # surface (adaptive thinking always on, no temperature/top_p/top_k, effort low..max,
@@ -494,6 +509,7 @@ MODEL_CONFIG = {
         use_direct_sdk=True,
         max_output_tokens=128000,
         thinks_by_default=True,
+        supports_late_tools=True,
     ),
     # Fable 5.1: released 2026-09-01. Same API surface as Fable 5 (adaptive thinking
     # always on, no temperature/top_p/top_k, effort low..max) with one breaking change:
@@ -510,6 +526,7 @@ MODEL_CONFIG = {
         use_direct_sdk=True,
         max_output_tokens=128000,
         thinks_by_default=True,
+        supports_late_tools=True,
     ),
     # Opus 5: released 2026-07-24. Thinking on by default (adaptive); "disabled" is
     # accepted only at effort high or below (400 at xhigh/max). No temperature/top_p/top_k.
@@ -523,6 +540,7 @@ MODEL_CONFIG = {
         use_direct_sdk=True,
         max_output_tokens=128000,
         thinks_by_default=True,
+        supports_late_tools=True,
     ),
     # Fable 5: adaptive thinking is always on (thinking "disabled" is rejected).
     # No temperature/top_p/top_k. 1M context, 128k max output. Safety classifiers
@@ -536,6 +554,7 @@ MODEL_CONFIG = {
         use_direct_sdk=True,
         max_output_tokens=128000,
         thinks_by_default=True,
+        supports_late_tools=True,
     ),
     # Opus 4.8: same API surface as Opus 4.7 (adaptive thinking only, no temperature).
     "claude-opus-4-8": AIModel(
@@ -546,6 +565,7 @@ MODEL_CONFIG = {
         accepted_reasoning_efforts={"low", "medium", "high", "xhigh", "max"},
         use_direct_sdk=True,
         max_output_tokens=128000,
+        supports_late_tools=True,
     ),
     # Opus 4.7 removes temperature/top_p/top_k and budget_tokens; only adaptive thinking is supported.
     "claude-opus-4-7": AIModel(
@@ -581,6 +601,7 @@ MODEL_CONFIG = {
         use_direct_sdk=True,
         max_output_tokens=128000,
         thinks_by_default=True,
+        supports_late_tools=True,
     ),
     # Sonnet 5.5: released 2026-09-28. Adaptive thinking on by default, effort
     # low..max (default high). No temperature/top_p/top_k, no budget_tokens, and
@@ -598,6 +619,7 @@ MODEL_CONFIG = {
         use_direct_sdk=True,
         max_output_tokens=128000,
         thinks_by_default=True,
+        supports_late_tools=True,
     ),
     # Sonnet 5: same API surface as Opus 4.8 — adaptive thinking only (budget_tokens
     # removed; thinking "disabled" is still accepted), no temperature/top_p/top_k.
@@ -644,6 +666,7 @@ MODEL_CONFIG = {
         use_direct_sdk=True,
         max_output_tokens=128000,
         thinks_by_default=True,
+        supports_late_tools=True,
     ),
     "claude-haiku-4-5": AIModel(
         name="anthropic/claude-haiku-4-5",
