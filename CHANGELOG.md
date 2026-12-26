@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 3.67.0 - 2026-12-26
 
 **Added:** a `{"role": "tool_changes", "add": [...], "remove": [...]}` message changes the tools in the middle of a conversation, and everything in front of it is still read from the cache. On Claude it becomes a `system` message with `tool_addition` and `tool_removal` blocks and its beta header, on OpenAI an `additional_tools` item (OpenAI cannot withdraw a tool). `AIModel.supports_late_tools` names the models: Claude Opus 4.8 and later, Fable 5 and later, Sonnet 5.5 and later, Haiku 5.5, and the GPT-6 models. Any other model, `direct_sdk=False` on Claude and a wrong place raise `INVALID_INPUT` before anything is sent. A request without such a message is the same as before.
 
