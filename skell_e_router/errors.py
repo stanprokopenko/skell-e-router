@@ -1,5 +1,6 @@
 """Controlled provider diagnostics shared by the router's public boundaries."""
 
+import re
 
 _MESSAGES = {
     "authentication": "Provider authentication failed. Check the configured credential.",
@@ -20,6 +21,13 @@ _MESSAGES = {
 # can refuse the request with a 400 that is known only by this phrase.
 # https://platform.claude.com/docs/en/build-with-claude/preserved-thinking/fix-bound-to-a-different-conversation
 _BOUND_ELSEWHERE = "bound to a different conversation"
+
+# The input is longer than the model takes. There is no shared code for it, so
+# in order: OpenAI (code, words), Anthropic (tokens, and the size of the whole
+# request with a 413), Google, xAI. A max_tokens that is too large is not one.
+_INPUT_TOO_LONG = re.compile(
+    "context_length_exceeded|input exceeds the context window|prompt is too long|request_too_large"
+    r"|input token count\b.{0,40}\bexceeds the maximum number of tokens|input_too_large", re.IGNORECASE)
 
 
 class MalformedProviderResponse(Exception):
@@ -108,6 +116,10 @@ def provider_error(exc, error_type, *, code="PROVIDER_ERROR", details=None):
     if status == 400 and _BOUND_ELSEWHERE in str(getattr(exc, "message", "")):
         # The caller decides: drop_mismatched_thinking=True on the next try.
         safe_details["thinking_prefix_mismatch"] = True
+    if status in (400, 413) and (name == "contextwindowexceedederror"
+                                 or _INPUT_TOO_LONG.search(str(getattr(exc, "message", "")))):
+        # The same request fails again. The caller has to send less.
+        safe_details["context_overflow"] = True
     return error_type(code=code, message=_MESSAGES[category], details=safe_details)
 
 

@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.67.0 - 2026-12-26
+
+**Added:** the router names a request the provider refused because the input is longer than the model takes: `RouterError.details["context_overflow"]` is True, still without any provider text. The same request would fail again, so the caller can shorten the conversation instead of showing "Provider rejected the request." It covers the refusals of OpenAI, Anthropic, Google and xAI, LiteLLM's `ContextWindowExceededError`, and Anthropic's 413 for a request that is too large. A 400 about a `max_tokens` that is too large does not get it. Streams name the refusal too. Nothing else about an error changes.
+
 ## 3.66.0 - 2026-12-25
 
 **Added:** newer Claude models sign each thinking block over the system prompt, the tools and every message in front of it. When one of those changed, `claude-fable-5-2` and `claude-opus-5-6` answer 400, and Anthropic does not promise that the 5.5 models never will. The router now names that refusal: `RouterError.details["thinking_prefix_mismatch"]` is True, still without any provider text. `ask_ai(..., drop_mismatched_thinking=True)` asks Anthropic to leave out the blocks that no longer fit (`prefix_mismatch_behavior: "drop_block"`, with its beta header). It applies to adaptive thinking on the direct Anthropic path and changes nothing with thinking off or on a manual budget. It never switches thinking on: without a thinking parameter only the models that think by default get it (`AIModel.thinks_by_default`). Streams name the refusal too. Without it every request is the same as before.
