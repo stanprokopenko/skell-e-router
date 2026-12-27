@@ -134,6 +134,26 @@ MODEL_CONFIG = {
         supports_cache_breakpoints=True,
         supports_late_tools=True,
     ),
+    # GPT-6.2 Sol launched November 17, 2026. Same limits, prices and long-context surcharge as GPT-6.1 Sol.
+    # 1,050,000 context (922,000 max input), 128,000 max output. The page names one refused effort, none;
+    # the changelog says tool calling requires Responses. Text and image input, no audio.
+    # https://developers.openai.com/api/docs/models/gpt-6.2-sol
+    # https://developers.openai.com/api/docs/changelog
+    "gpt-6.2-sol": AIModel(
+        name="openai/gpt-6.2-sol",
+        provider="openai",
+        supports_thinking=True,
+        supported_params={"reasoning_effort", "stream", "tools", "tool_choice", "max_tokens", "max_completion_tokens"},
+        accepted_reasoning_efforts={"low", "medium", "high", "xhigh", "max"},
+        pricing={"input": 2.00, "cached_input": 0.10, "cache_write": 2.50, "output": 10.00,
+                 "long_context_threshold": 272_000, "long_context_input_multiplier": 2.0,
+                 "long_context_output_multiplier": 1.5},
+        use_responses_api=True,
+        authoritative_pricing=True,
+        max_output_tokens=128_000,
+        supports_cache_breakpoints=True,
+        supports_late_tools=True,
+    ),
     # GPT-6.1 Terra launched October 26, 2026: mid-tier sibling of GPT-6.1 Sol at half the price.
     # 1,050,000 context, 128,000 max output; tools require Responses; default effort medium.
     # Efforts none/low/medium/high/xhigh/max; sampling params are rejected.
@@ -826,6 +846,22 @@ MODEL_CONFIG = {
 
     # XAI
 
+    # grok-4.7: reasoning always on with configurable reasoning_effort (low/medium/high/xhigh, default high).
+    # 500,000 context. Text and image input. stop/presencePenalty/frequencyPenalty are rejected by xAI
+    # reasoning models. $2 in, $0.50 cached, $6 out per 1M; a request whose prompt reaches 200,000 tokens
+    # costs double for all its tokens. xAI publishes no output limit for the model.
+    # https://docs.x.ai/docs/models/grok-4.7 and https://docs.x.ai/docs/guides/reasoning
+    "grok-4.7": AIModel(
+        name="xai/grok-4.7",
+        provider="xai",
+        supports_thinking=True,
+        supported_params={"temperature", "top_p", "top_k", "max_tokens", "reasoning_effort", "stream", "tools", "tool_choice"},
+        accepted_reasoning_efforts={"low", "medium", "high", "xhigh"},
+        # For a LiteLLM whose list is older than this model. The rates double from 200,000 on, not above it.
+        pricing={"input": 2.00, "cached_input": 0.50, "output": 6.00,
+                 "long_context_threshold": 199_999, "long_context_input_multiplier": 2.0,
+                 "long_context_output_multiplier": 2.0},
+    ),
     # grok-4.6: reasoning always on with configurable reasoning_effort (low/medium/high/xhigh, default high).
     # 500K context window. Vision input supported. stop/presencePenalty/frequencyPenalty are rejected
     # by xAI reasoning models. Pricing $2/M in, $6/M out (<200k tokens; doubles above).

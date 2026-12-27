@@ -22,7 +22,7 @@ PNG = "data:image/png;base64,iVBORw0KGgo="
 
 # The models OpenAI documents as "GPT-5.6 and later".
 SUPPORTED = {
-    "gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.1-terra", "gpt-6.1-sol", "gpt-6-astra",
+    "gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6.1-sol", "gpt-6-astra",
     "gpt-6-sol", "gpt-6-luna", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna",
 }
 

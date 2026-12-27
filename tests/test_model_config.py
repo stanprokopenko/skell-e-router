@@ -84,7 +84,7 @@ class TestModelConfig:
 
     @pytest.mark.parametrize("alias", [
         "gpt-6.3-astra", "gpt-6.2-astra",
-        "gpt-6.1-terra", "gpt-6.1-sol", "gpt-6-astra", "gpt-6-sol", "gpt-6-luna", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna",
+        "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6.1-sol", "gpt-6-astra", "gpt-6-sol", "gpt-6-luna", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna",
         "gpt-5.5", "gpt-5.4-mini", "gpt-5.4-nano",
         "gpt-5.3-codex",
         "gemini-helium", "gemini-4-helium",
@@ -97,7 +97,7 @@ class TestModelConfig:
         "muse-ember-1.1", "muse-spark-1.2", "muse-spark-1.2-contributor", "muse-spark-1.1",
         "kimi-k3.1-pro", "kimi-k3.1-pro-highspeed", "kimi-k3",
         "glm-5.3-flash",
-        "grok-4.6", "grok-4.5", "grok-4.20", "grok-4.20-non-reasoning",
+        "grok-4.7", "grok-4.6", "grok-4.5", "grok-4.20", "grok-4.20-non-reasoning",
         "gpt-oss-120b", "gpt-oss-20b",
         "deepseek-v4.1-flash", "deepseek-v4-pro", "deepseek-v4-flash",
         "glm-5.2", "minimax-m3", "qwen3.8-max", "qwen3.5-397b",
@@ -493,6 +493,27 @@ class TestModelConfig:
         assert model.extra_body == {"provider": {"order": ["z-ai"], "allow_fallbacks": True}}
         # extra_body defaults to None for models without request-body defaults
         assert MODEL_CONFIG["gpt-5.6-sol"].extra_body is None
+
+    def test_gpt_6_2_sol_config(self):
+        """Same limits, efforts and prices as gpt-6.1-sol: developers.openai.com/api/docs/models/gpt-6.2-sol"""
+        new, old = MODEL_CONFIG["gpt-6.2-sol"], MODEL_CONFIG["gpt-6.1-sol"]
+        assert new.name == "openai/gpt-6.2-sol"
+        assert MODEL_CONFIG[new.name] is new
+        assert {k: v for k, v in vars(new).items() if k != "name"} == {k: v for k, v in vars(old).items() if k != "name"}
+
+    def test_grok_4_7_config(self):
+        """docs.x.ai/docs/models/grok-4.7: effort low/medium/high/xhigh, double price from 200,000 tokens on."""
+        model = MODEL_CONFIG["grok-4.7"]
+        assert model.name == "xai/grok-4.7"
+        assert model.is_xai is True
+        assert model.supports_thinking is True
+        assert model.accepted_reasoning_efforts == {"low", "medium", "high", "xhigh"}
+        assert "stop" not in model.supported_params
+        assert "tools" in model.supported_params
+        assert model.pricing == {"input": 2.00, "cached_input": 0.50, "output": 6.00,
+                                 "long_context_threshold": 199_999, "long_context_input_multiplier": 2.0,
+                                 "long_context_output_multiplier": 2.0}
+        assert model.authoritative_pricing is False  # LiteLLM first, it knows how xAI counts thinking
 
     def test_grok_4_6_config(self):
         """grok-4.6 has reasoning always on with configurable effort (low/medium/high/xhigh, default high)."""

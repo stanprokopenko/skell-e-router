@@ -1,5 +1,11 @@
 # Changelog
 
+## 3.69.0 - 2026-12-27
+
+**Added:** `gpt-6.2-sol`, with the limits, efforts and prices of `gpt-6.1-sol`. OpenAI's [model page](https://developers.openai.com/api/docs/models/gpt-6.2-sol) names `none` as the refused effort and does not list the accepted ones. `low` to `max` each answered a live call. Adding a tool in the middle of a conversation worked too, with 5,043 of 5,173 input tokens read from the cache.
+
+**Added:** `grok-4.7`, with the context, efforts and prices of `grok-4.6` ([model page](https://docs.x.ai/docs/models/grok-4.7)). LiteLLM prices it and counts xAI's thinking tokens. On a live call its cost was the one xAI reported. The registry's own rates are the fallback for a LiteLLM whose list is older than the model.
+
 ## 3.68.0 - 2026-12-26
 
 **Added:** the router names a request the provider refused because the input is longer than the model takes: `RouterError.details["context_overflow"]` is True, still without any provider text. The same request would fail again, so the caller can shorten the conversation instead of showing "Provider rejected the request." It covers the refusals of OpenAI, Anthropic, Google and xAI, LiteLLM's `ContextWindowExceededError`, and Anthropic's 413 for a request that is too large. A 400 about a `max_tokens` that is too large does not get it. Streams name the refusal too. Nothing else about an error changes.
