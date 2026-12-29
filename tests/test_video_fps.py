@@ -62,19 +62,43 @@ def test_fps_on_something_else_than_a_video_is_refused():
     assert refused.value.code == "INVALID_INPUT"
 
 
-@pytest.mark.parametrize("alias,options", [
-    ("gemini-4-neon", {"direct_sdk": False}), ("gpt-6.3-astra", {}), ("claude-opus-5-6", {}), ("grok-4.7", {}),
-], ids=["Gemini over LiteLLM", "OpenAI", "Anthropic", "xAI"])
-def test_a_route_that_ignores_fps_refuses_it_before_sending(monkeypatch, alias, options):
+KEYS = {"gemini_api_key": "k", "openai_api_key": "k", "anthropic_api_key": "k", "xai_api_key": "k"}
+LOOK = [{"role": "user", "content": [
+    {"type": "text", "text": "look"}, {"type": "file", "file": {"file_data": FILM, "fps": 5}}]}]
+
+
+def _nothing_goes_out(monkeypatch):
     def sent(*_args, **_kwargs):
         raise AssertionError("a request went out")
     for name in ("_perform_completion", "_ask_ai_direct_gemini", "_ask_ai_direct_anthropic"):
         monkeypatch.setattr(utils, name, sent)
-    config = {"gemini_api_key": "k", "openai_api_key": "k", "anthropic_api_key": "k", "xai_api_key": "k"}
-    content = [{"type": "text", "text": "look"}, {"type": "file", "file": {"file_data": FILM, "fps": 5}}]
+
+
+@pytest.mark.parametrize("alias,options", [
+    ("gemini-4-neon", {"direct_sdk": False}), ("gpt-6.3-astra", {}), ("claude-opus-5-6", {}), ("grok-4.7", {}),
+], ids=["Gemini over LiteLLM", "OpenAI", "Anthropic", "xAI"])
+@pytest.mark.parametrize("where", ["messages", "inside a tool result", "extra_body messages", "extra_body input"])
+def test_a_route_that_ignores_fps_refuses_it_before_sending(monkeypatch, alias, options, where):
+    _nothing_goes_out(monkeypatch)
+    messages, options = [{"role": "user", "content": "look"}], dict(options)
+    if where == "messages":
+        messages = LOOK
+    elif where == "inside a tool result":
+        messages = [{"role": "user", "content": [{"type": "tool_result", "content": LOOK[0]["content"]}]}]
+    else:
+        options["extra_body"] = {where.split()[1]: LOOK}
     with pytest.raises(RouterError) as refused:
-        utils.ask_ai(alias, [{"role": "user", "content": content}], config=config, **options)
+        utils.ask_ai(alias, messages, config=KEYS, **options)
     assert refused.value.code == "UNSUPPORTED_MODALITY" and "fps" in refused.value.message
+
+
+def test_direct_gemini_refuses_fps_where_it_would_not_read_it(monkeypatch):
+    _nothing_goes_out(monkeypatch)
+    with pytest.raises(RouterError) as refused:
+        utils.ask_ai("gemini-4-neon", "look", config=KEYS, extra_body={"messages": LOOK})
+    assert refused.value.code == "UNSUPPORTED_MODALITY" and "extra_body" in refused.value.message
+    with pytest.raises(AssertionError, match="a request went out"):
+        utils.ask_ai("gemini-4-neon", LOOK, config=KEYS, extra_body={"labels": {"job": "x"}})
 
 
 def test_a_video_without_fps_still_goes_over_litellm(monkeypatch):

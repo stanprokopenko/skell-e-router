@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.71.2 - 2026-12-29
+
+**Fixed:** the refusal of 3.71.1 finds `fps` wherever messages can stand: in `extra_body` and nested inside another part too. In `extra_body` it is refused on the direct Gemini route as well, which does not read it there. A request without `fps` is the same as before.
+
 ## 3.71.1 - 2026-12-29
 
 **Fixed:** `fps` on a video part raises `UNSUPPORTED_MODALITY` on every route but the direct Gemini one, before anything is sent. LiteLLM left it out without a word, so the caller got one picture a second and did not know. A video without `fps` goes the same way as before.
