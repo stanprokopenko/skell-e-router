@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.71.0 - 2026-12-29
+
+**Added:** `"fps"` in the `file` object of a video content part says how many pictures a second Gemini looks at, above 0 and at most 24 ([Google's page](https://ai.google.dev/gemini-api/docs/video-understanding)). Without it Gemini takes one a second, too few for a gesture or a cut. On a live call to `gemini-4-neon`, a 6-second clip without sound cost 426 prompt tokens at one picture a second and 2,250 at five. Another value, or `fps` on something else than a video, raises `INVALID_INPUT` before anything is sent. A request without it is the same as before. Direct Gemini path only.
+
 ## 3.70.0 - 2026-12-29
 
 **Added:** `classify()` accepts `jev-1.16.0`, with the standard price, limits and question types of `jev-1.14.0` ([TypeSafe's model table](https://docs.typesafe.ai/models)). `jev` still resolves to `jev-1.13.0`, and `jev-latest` is still sent as the alias, which TypeSafe points to `jev-1.14.0`. TypeSafe bills 1.16 at half price, $0.021 per 1M input tokens, through 2026-12-31 (UTC). `cost` uses the standard $0.042, so it reads too high until then.

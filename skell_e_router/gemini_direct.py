@@ -38,6 +38,11 @@ _AUDIO_FORMAT_TO_MIME = {
 }
 
 
+# The most pictures a second Gemini samples from a video.
+# https://ai.google.dev/gemini-api/docs/video-understanding
+MAX_VIDEO_FPS = 24
+
+
 # Google's API version for every client the router builds. Named here because
 # the SDK's default changes: google-genai 3.0 moved it from v1beta to v1, where
 # preview models answer 404. v1beta serves every model the router registers.
@@ -137,7 +142,8 @@ def _file_part_to_part(part: dict):
 
     ``file_id`` is a URI Gemini can read itself (a Files API upload from
     ``upload_file()``); ``format`` carries its MIME type. ``file_data`` is a
-    data URI sent inline.
+    data URI sent inline. ``fps`` on a video is how many pictures a second
+    Gemini looks at; without it Gemini takes one.
     """
     file = part.get("file")
     if not isinstance(file, dict):
@@ -147,7 +153,7 @@ def _file_part_to_part(part: dict):
         if not isinstance(file_data, str) or not file_data.startswith("data:"):
             raise _invalid_part("'file' content part 'file_data' must be a data: URI.",
                                 part_type="file")
-        return _data_uri_to_part(file_data, "file")
+        return _with_fps(_data_uri_to_part(file_data, "file"), file)
     file_id = file.get("file_id")
     if not isinstance(file_id, str) or not file_id:
         raise _invalid_part("'file' content part needs 'file_id' or 'file_data'.",
@@ -157,7 +163,21 @@ def _file_part_to_part(part: dict):
         raise _invalid_part(
             "'file' content part needs a MIME type in 'format'; it cannot be "
             "guessed from the file URI.", part_type="file")
-    return types.Part.from_uri(file_uri=file_id, mime_type=mime)
+    return _with_fps(types.Part.from_uri(file_uri=file_id, mime_type=mime), file)
+
+
+def _with_fps(part, file: dict):
+    """``part`` with the ``fps`` of its ``file`` object, or as it is without one."""
+    fps = file.get("fps")
+    if fps is None:
+        return part
+    mime = (part.inline_data or part.file_data).mime_type or ""
+    if not mime.startswith("video/"):
+        raise _invalid_part("'fps' belongs on a video.", part_type="file")
+    if isinstance(fps, bool) or not isinstance(fps, (int, float)) or not 0 < fps <= MAX_VIDEO_FPS:
+        raise _invalid_part(f"'fps' must be a number above 0 and at most {MAX_VIDEO_FPS}.", part_type="file")
+    part.video_metadata = types.VideoMetadata(fps=fps)
+    return part
 
 
 def _system_text(content) -> str | None:
