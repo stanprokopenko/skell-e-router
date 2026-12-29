@@ -4,6 +4,7 @@ import base64
 import pytest
 from google.genai import types
 
+from skell_e_router import utils
 from skell_e_router.gemini_direct import _convert_messages_to_contents
 from skell_e_router.utils import RouterError
 
@@ -59,3 +60,29 @@ def test_fps_on_something_else_than_a_video_is_refused():
     with pytest.raises(RouterError) as refused:
         _part({"file_data": "data:application/pdf;base64,cGRm", "fps": 5})
     assert refused.value.code == "INVALID_INPUT"
+
+
+@pytest.mark.parametrize("alias,options", [
+    ("gemini-4-neon", {"direct_sdk": False}), ("gpt-6.3-astra", {}), ("claude-opus-5-6", {}), ("grok-4.7", {}),
+], ids=["Gemini over LiteLLM", "OpenAI", "Anthropic", "xAI"])
+def test_a_route_that_ignores_fps_refuses_it_before_sending(monkeypatch, alias, options):
+    def sent(*_args, **_kwargs):
+        raise AssertionError("a request went out")
+    for name in ("_perform_completion", "_ask_ai_direct_gemini", "_ask_ai_direct_anthropic"):
+        monkeypatch.setattr(utils, name, sent)
+    config = {"gemini_api_key": "k", "openai_api_key": "k", "anthropic_api_key": "k", "xai_api_key": "k"}
+    content = [{"type": "text", "text": "look"}, {"type": "file", "file": {"file_data": FILM, "fps": 5}}]
+    with pytest.raises(RouterError) as refused:
+        utils.ask_ai(alias, [{"role": "user", "content": content}], config=config, **options)
+    assert refused.value.code == "UNSUPPORTED_MODALITY" and "fps" in refused.value.message
+
+
+def test_a_video_without_fps_still_goes_over_litellm(monkeypatch):
+    seen = {}
+    monkeypatch.setattr(utils, "_perform_completion",
+                        lambda **sent: seen.update(sent) or (_ for _ in ()).throw(RouterError("STOP", "sent")))
+    content = [{"type": "file", "file": {"file_data": FILM, "format": "video/mp4"}}]
+    with pytest.raises(RouterError, match="sent"):
+        utils.ask_ai("gemini-4-neon", [{"role": "user", "content": content}],
+                     config={"gemini_api_key": "k"}, direct_sdk=False)
+    assert seen["messages"][-1]["content"] == content

@@ -1314,6 +1314,22 @@ def audio_parts(value) -> list[dict]:
     return []
 
 
+def _refuse_video_fps(model_alias: str, messages: list[dict]) -> None:
+    """Every route but the direct Gemini one would leave ``fps`` out without a
+    word, and the caller would take one picture a second for the rate it asked for."""
+    for message in messages:
+        content = message.get("content")
+        for part in content if isinstance(content, list) else ():
+            file = part.get("file") if isinstance(part, dict) else None
+            if isinstance(file, dict) and file.get("fps") is not None:
+                raise RouterError(
+                    code="UNSUPPORTED_MODALITY",
+                    message=(f"'fps' on a video needs a Gemini model on the direct SDK path. "
+                             f"{model_alias} would not get it on this route."),
+                    details={"model": model_alias},
+                )
+
+
 def _check_openai_audio(ai_model: AIModel, model_alias: str, messages: list[dict], extra_body=None) -> None:
     """Refuse audio an OpenAI model cannot hear or OpenAI would reject for size.
 
@@ -1941,6 +1957,8 @@ def ask_ai(model_alias: str, user_input: str | list[dict], system_message: str =
     # direct_sdk=True/False overrides the model default; None falls back to ai_model.use_direct_sdk.
     use_direct = direct_sdk if direct_sdk is not None else ai_model.use_direct_sdk
     _check_tool_changes(ai_model, model_alias, messages, use_direct)
+    if not (use_direct and ai_model.is_gemini):
+        _refuse_video_fps(model_alias, messages)
     if use_direct and ai_model.is_gemini:
         return _ask_ai_direct_gemini(ai_model, messages, api_key, verbosity, rich_response, config, kwargs,
                                      max_attempts=max_attempts)

@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.71.1 - 2026-12-29
+
+**Fixed:** `fps` on a video part raises `UNSUPPORTED_MODALITY` on every route but the direct Gemini one, before anything is sent. LiteLLM left it out without a word, so the caller got one picture a second and did not know. A video without `fps` goes the same way as before.
+
 ## 3.71.0 - 2026-12-29
 
 **Added:** `"fps"` in the `file` object of a video content part says how many pictures a second Gemini looks at, above 0 and at most 24 ([Google's page](https://ai.google.dev/gemini-api/docs/video-understanding)). Without it Gemini takes one a second, too few for a gesture or a cut. On a live call to `gemini-4-neon`, a 6-second clip without sound cost 426 prompt tokens at one picture a second and 2,250 at five. Another value, or `fps` on something else than a video, raises `INVALID_INPUT` before anything is sent. A request without it is the same as before. Direct Gemini path only.

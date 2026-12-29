@@ -675,7 +675,7 @@ The router builds an OpenAI-style `file` content part after the text, images and
 ```
 
 - **Gemini direct SDK**: `file_data` becomes `Part.from_bytes(data, mime_type)`, `file_id` becomes `Part.from_uri(file_uri, mime_type)`. A `file_id` part without `format` needs a URI whose extension gives the MIME type.
-- **Pictures a second**: Gemini looks at one picture a second. `"fps"` in the `file` object asks for more or fewer, above 0 and at most 24: `{"type": "file", "file": {"file_data": ..., "format": "video/mp4", "fps": 5}}`. Each picture costs about 71 tokens on `gemini-4-neon`. Added in 3.71.0, direct Gemini path only.
+- **Pictures a second**: Gemini looks at one picture a second. `"fps"` in the `file` object asks for more or fewer, above 0 and at most 24: `{"type": "file", "file": {"file_data": ..., "format": "video/mp4", "fps": 5}}`. Each picture costs about 71 tokens on `gemini-4-neon`. Added in 3.71.0, direct Gemini path only. Any other route raises `UNSUPPORTED_MODALITY` (3.71.1).
 - **LiteLLM path** (`direct_sdk=False`): the part is forwarded unchanged and LiteLLM converts it.
 - A video data URI inside an `image_url` part still works on both paths and keeps its own MIME type.
 
