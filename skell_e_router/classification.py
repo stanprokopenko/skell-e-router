@@ -713,8 +713,8 @@ def classify(model: str, state: str | dict | list, questions: dict, *,
              assets: dict | None = None, max_attempts: int = 3) -> ClassificationResponse:
     """Evaluate choice, score, noul, and box questions through TypeSafe.
 
-    ``jev`` pins 1.13.0; ``jev-1.13.0`` and ``jev-1.14.0`` pin by full id;
-    ``jev-latest`` follows provider upgrades. Credentials come from
+    ``jev`` pins 1.13.0; ``jev-1.13.0``, ``jev-1.14.0`` and ``jev-1.16.0`` pin
+    by full id; ``jev-latest`` follows provider upgrades. Credentials come from
     ``config['typesafe_api_key']`` or TYPESAFE_API_KEY when config is None.
     Timeout is per HTTP attempt. max_attempts includes the first request;
     use 1 when the caller owns retries and cancellation.

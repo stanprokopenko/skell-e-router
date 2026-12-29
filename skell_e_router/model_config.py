@@ -1367,14 +1367,17 @@ class ClassificationModel:
         self.question_types = frozenset({"choice", "score", "noul"} | ({"box"} if box else set()))
 
 
-# https://docs.typesafe.ai/models (checked 2026-11-21): 1.13 and 1.14 share price
-# and limits; box questions need 1.14, which jev-latest points to.
+# https://docs.typesafe.ai/models (checked 2026-12-29): 1.13, 1.14 and 1.16 share
+# the standard price and the limits; box questions need 1.14 or later. jev-latest
+# points to 1.14.0. TypeSafe bills 1.16 at half price through 2026-12-31 (UTC).
+# The entry has the standard price, so until then the reported cost is too high.
 # The short alias stays pinned to 1.13.0. Callers pin a newer version by its full
 # id, or opt into provider upgrades with jev-latest. Each new version needs its
 # own entry here: unregistered ids are rejected before any request is sent.
 CLASSIFICATION_MODEL_CONFIG = {
     "jev": ClassificationModel("jev-1.13.0"),
     "jev-1.14.0": ClassificationModel("jev-1.14.0", box=True),
+    "jev-1.16.0": ClassificationModel("jev-1.16.0", box=True),
     "jev-latest": ClassificationModel("jev-latest", box=True),
 }
 CLASSIFICATION_MODEL_CONFIG["jev-1.13.0"] = CLASSIFICATION_MODEL_CONFIG["jev"]

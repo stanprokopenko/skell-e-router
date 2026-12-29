@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.70.0 - 2026-12-29
+
+**Added:** `classify()` accepts `jev-1.16.0`, with the standard price, limits and question types of `jev-1.14.0` ([TypeSafe's model table](https://docs.typesafe.ai/models)). `jev` still resolves to `jev-1.13.0`, and `jev-latest` is still sent as the alias, which TypeSafe points to `jev-1.14.0`. TypeSafe bills 1.16 at half price, $0.021 per 1M input tokens, through 2026-12-31 (UTC). `cost` uses the standard $0.042, so it reads too high until then.
+
 ## 3.69.0 - 2026-12-27
 
 **Added:** `gpt-6.2-sol`, with the limits, efforts and prices of `gpt-6.1-sol`. OpenAI's [model page](https://developers.openai.com/api/docs/models/gpt-6.2-sol) names `none` as the refused effort and does not list the accepted ones. `low` to `max` each answered a live call. Adding a tool in the middle of a conversation worked too, with 5,043 of 5,173 input tokens read from the cache.
