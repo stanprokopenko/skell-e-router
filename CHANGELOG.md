@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 3.72.0 - 2026-12-30
 
 **Fixed:** a direct Gemini call that fails after one or more malformed answers says what they cost. Google bills those answers, and until now their usage went away with the error, up to three full requests. `RouterError.details` carries `discarded_attempts`, one record each as on a successful answer, and `cost`, their sum in USD, or None when none could be priced. It is there whatever ended the call, so also when a 503 followed the malformed answer. A caller that books costs has to read it from the error.
 
