@@ -2,9 +2,11 @@
 
 ## Unreleased
 
-**Fixed:** a direct Gemini call that fails after one or more malformed answers says what they cost. Google bills those answers, and until now their usage went away with the error, up to three full requests. `RouterError.details` carries `discarded_attempts`, one record each as on a successful answer, and `cost`, their sum in USD, or None when none could be priced. It is there whatever ended the call, so also when a 503 followed the malformed answer. A caller that books costs has to read it from the error. A malformed answer without an output count is priced by its input, on a successful call too.
+**Fixed:** a direct Gemini call that fails after one or more malformed answers says what they cost. Google bills those answers, and until now their usage went away with the error, up to three full requests. `RouterError.details` carries `discarded_attempts`, one record each as on a successful answer, and `cost`, their sum in USD, or None when none could be priced. It is there whatever ended the call, so also when a 503 followed the malformed answer. A caller that books costs has to read it from the error.
 
-**Added:** `ask_ai(..., cancel_event=event)` on the direct Gemini path. Once the `threading.Event` is set, the router sends nothing more: no retry, no resend of a malformed answer, and the wait between two tries ends at once. The request under way is not called off, and its answer or error comes back as always. An event that is set before the call raises `CANCELLED`. On any other route it raises `INVALID_PARAM`, because the retries there sit inside the providers' SDKs. A call without it is the same as before.
+**Fixed:** `cost` on the direct Gemini path was None when Gemini left out the output count, which it does when it wrote nothing, for example when thinking used up `max_tokens`. The input and the thinking tokens are billed all the same and are priced now. What earlier malformed answers cost stays in `cost` also when the last answer reports no usage.
+
+**Added:** `ask_ai(..., cancel_event=event)` on the direct Gemini path. Once the `threading.Event` is set, the router sends nothing more: no retry, no resend of a malformed answer, and the wait between two tries ends at once. The request under way is not called off, and its answer or error comes back as always. The event is read right before each request goes out, so also after Google's client has started. A call that has sent nothing yet raises `CANCELLED`. On any other route it raises `INVALID_PARAM`, because the retries there sit inside the providers' SDKs. A call without it is the same as before.
 
 ## 3.71.2 - 2026-12-29
 

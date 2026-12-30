@@ -13,6 +13,7 @@ _MESSAGES = {
     "dependency": "A required provider dependency is unavailable.",
     "provider_error": "Provider request failed.",
     "malformed_response": "Provider returned a malformed response.",
+    "cancelled": "Cancelled before a request was sent.",
     "tls": "Provider secure connection could not be set up or verified.",
 }
 
@@ -41,6 +42,10 @@ class MalformedProviderResponse(Exception):
         self.finish_reason = finish_reason
         self.attempts = attempts
         self.partial_output = partial_output
+
+
+class CancelledBeforeRequest(Exception):
+    """The caller's cancel_event was set, so the next request was not sent."""
 
 
 class MalformedProviderSuccess(Exception):
@@ -85,6 +90,8 @@ def provider_error(exc, error_type, *, code="PROVIDER_ERROR", details=None):
         safe_details.update(category="malformed_response", finish_reason=exc.finish_reason,
                             attempts=exc.attempts, partial_output=exc.partial_output)
         return error_type(code=code, message=_MESSAGES["malformed_response"], details=safe_details)
+    if isinstance(exc, CancelledBeforeRequest):
+        return error_type(code="CANCELLED", message=_MESSAGES["cancelled"], details=dict(details or {}))
     status = _status_code(exc)
     name = type(exc).__name__.lower()
     if isinstance(exc, ProviderTLSError):

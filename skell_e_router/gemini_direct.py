@@ -21,7 +21,7 @@ except ImportError:
     types = None
 
 from .response import AIResponse
-from .errors import MalformedProviderResponse
+from .errors import CancelledBeforeRequest, MalformedProviderResponse
 
 
 # Reverse of utils._AUDIO_MIME_TO_FORMAT — picks one canonical MIME per format
@@ -793,7 +793,8 @@ def _call_gemini_direct(model_name: str, contents: list, system_instruction: str
 
     Pass a list as ``discarded`` to receive every malformed response that was
     thrown away, also when the call then fails; Gemini reports usage for them.
-    Once ``cancel_event`` is set, the attempt under way is the last one.
+    Once ``cancel_event`` is set, the attempt under way is the last one. It is
+    read right before each request: starting Google's client can take seconds.
     """
     if not GENAI_AVAILABLE:
         raise ImportError(
@@ -828,6 +829,8 @@ def _call_gemini_direct(model_name: str, contents: list, system_instruction: str
 
     attempts = _MAX_ATTEMPTS if max_attempts is None else max_attempts
     for attempt in range(1, attempts + 1):
+        if _is_cancelled(cancel_event):
+            raise CancelledBeforeRequest()
         try:
             request_start = time.perf_counter()
             response = client.models.generate_content(**call_kwargs)
@@ -952,6 +955,9 @@ def _retry_malformed_stream(stream, open_stream, max_attempts: int = _MAX_ATTEMP
         held = []          # chunks with no output yet, kept back in case we restart
         delivered = False
         malformed = None
+        # The SDK sends the request when the first chunk is asked for.
+        if _is_cancelled(cancel_event):
+            raise CancelledBeforeRequest()
         for chunk in stream:
             malformed = _malformed_finish_reason(chunk)
             if malformed is not None:
@@ -987,9 +993,10 @@ def _prompt_block_finish_reason(response) -> str | None:
     return None
 
 
-def _usage_cost(usage, display_model: str, no_output_count: int | None = None) -> float | None:
-    """Price one response's usage_metadata, or None without pricing or token counts.
-    ``no_output_count`` stands in for an output count that Gemini left out.
+def _usage_cost(usage, display_model: str) -> float | None:
+    """Price one response's usage_metadata, or None without pricing or an input
+    count. Gemini leaves the output count out when it wrote nothing, for example
+    when thinking used up the limit. Its input and thinking are billed all the same.
 
     Gemini 2.5+ caches implicitly and bills cache hits at the discounted
     cached-input rate; cached tokens are reported in
@@ -1001,10 +1008,10 @@ def _usage_cost(usage, display_model: str, no_output_count: int | None = None) -
     pricing = _PRICING.get(display_model)
     prompt_tokens = getattr(usage, 'prompt_token_count', None)
     completion_tokens = getattr(usage, 'candidates_token_count', None)
-    if completion_tokens is None:
-        completion_tokens = no_output_count
-    if not pricing or prompt_tokens is None or completion_tokens is None:
+    if not pricing or prompt_tokens is None:
         return None
+    if completion_tokens is None:
+        completion_tokens = 0
     cached_tokens = getattr(usage, 'cached_content_token_count', None)
     if not isinstance(cached_tokens, int) or cached_tokens < 0:
         cached_tokens = 0  # None/absent (no cache hit or older model) -> flat pricing
@@ -1020,15 +1027,14 @@ def _usage_cost(usage, display_model: str, no_output_count: int | None = None) -
 
 
 def _discarded_attempt_record(response, display_model: str) -> dict:
-    """Describe a malformed response the router threw away. One that broke off
-    before any output can come without an output count; its input is priced."""
+    """Describe a malformed response the router threw away."""
     usage = getattr(response, 'usage_metadata', None)
     return {
         "finish_reason": _malformed_finish_reason(response),
         "prompt_tokens": getattr(usage, 'prompt_token_count', None),
         "completion_tokens": getattr(usage, 'candidates_token_count', None),
         "reasoning_tokens": getattr(usage, 'thoughts_token_count', None),
-        "cost": _usage_cost(usage, display_model, no_output_count=0),
+        "cost": _usage_cost(usage, display_model),
     }
 
 
@@ -1143,8 +1149,8 @@ def _build_response(response, model_name: str, duration_s: float, total_duration
     if discarded:
         records = [_discarded_attempt_record(r, display_model) for r in discarded]
         provider_specific_fields = {"discarded_attempts": records}
-        if cost is not None:
-            cost += sum(r["cost"] or 0.0 for r in records)
+        known = [c for c in (cost, *(r["cost"] for r in records)) if c is not None]
+        cost = sum(known) if known else None
 
     return AIResponse(
         content=content,

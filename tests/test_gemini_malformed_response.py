@@ -201,6 +201,24 @@ class TestDiscardedAttemptCost:
         assert result.cost == pytest.approx((1000 * 1.50 + 200 * 7.50) / 1e6)
         assert result.provider_specific_fields["discarded_attempts"][0]["cost"] is None
 
+    def test_a_known_charge_stays_when_the_last_answer_has_no_usage(self):
+        from skell_e_router.gemini_direct import _build_response
+        bad = make_gemini_response(text="x", prompt_tokens=1000, completion_tokens=100,
+                                   finish_reason="MALFORMED_RESPONSE")
+        good = make_gemini_response(text="fine")
+        good.usage_metadata = None
+        result = _build_response(good, self.MODEL, 0.1, discarded=[bad])
+        assert result.cost == pytest.approx((1000 * 1.50 + 100 * 7.50) / 1e6)
+        assert _build_response(good, self.MODEL, 0.1).cost is None
+
+    def test_an_answer_cut_off_while_thinking_costs_its_input_and_thinking(self):
+        from skell_e_router.gemini_direct import _build_response
+        cut = make_gemini_response(text="", prompt_tokens=1000, completion_tokens=None, reasoning_tokens=300,
+                                   finish_reason="MAX_TOKENS")
+        result = _build_response(cut, self.MODEL, 0.1)
+        assert result.cost == pytest.approx((1000 * 1.50 + 300 * 7.50) / 1e6)
+        assert result.completion_tokens is None
+
     def test_ask_ai_reports_the_resend_in_cost(self):
         from skell_e_router.utils import _ask_ai_direct_gemini
         bad = make_gemini_response(text="x", prompt_tokens=1000, completion_tokens=100,
@@ -318,6 +336,28 @@ class TestCancelEvent:
         error, generate = self._ask([], cancel_event=event)
         assert error.code == "CANCELLED" and generate.call_count == 0
 
+    @pytest.mark.parametrize("stream", [False, True])
+    def test_set_while_the_client_starts_sends_nothing(self, stream):
+        from skell_e_router.utils import RouterError, ask_ai
+        event, sent = threading.Event(), []
+        client = MagicMock()
+        client.models.generate_content.side_effect = lambda **_kwargs: sent.append(1)
+
+        def lazy(**_kwargs):  # as the SDK's own: nothing goes out before the first chunk
+            sent.append(1)
+            yield _chunk(text="x")
+
+        client.models.generate_content_stream.side_effect = lazy
+
+        def start(_api_key):
+            event.set()
+            return client
+
+        with patch("skell_e_router.gemini_direct._get_gemini_client", start),              patch.dict("os.environ", {"GEMINI_API_KEY": FAKE_GEMINI_KEY}):
+            with pytest.raises(RouterError) as caught:
+                list(ask_ai(self.MODEL, "hi", cancel_event=event, stream=stream))
+        assert caught.value.code == "CANCELLED" and sent == []
+
     def test_an_answer_that_arrives_is_returned(self):
         from skell_e_router.utils import ask_ai
         event = threading.Event()
@@ -330,10 +370,14 @@ class TestCancelEvent:
 
     def test_a_malformed_stream_is_not_opened_again(self):
         event = threading.Event()
-        event.set()
         opened = []
+
+        def stream():
+            event.set()
+            yield _malformed_chunk()
+
         with pytest.raises(MalformedProviderResponse):
-            list(_retry_malformed_stream(iter([_malformed_chunk()]), lambda: opened.append(1), 3, event))
+            list(_retry_malformed_stream(stream(), lambda: opened.append(1), 3, event))
         assert opened == []
 
     @pytest.mark.parametrize(("model", "more"), [

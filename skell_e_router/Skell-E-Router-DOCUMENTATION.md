@@ -1488,7 +1488,7 @@ stop = threading.Event()
 response = ask_ai("gemini-3.5-flash-lite", "Classify this message.", cancel_event=stop)
 ```
 
-Set the `threading.Event` from another thread and the router sends nothing more for this call: no retry, no resend of a malformed answer, and a wait between two attempts ends at once. The request under way is not called off. Its answer is returned, or its error raised, as without the event. An event that is already set raises `CANCELLED` and sends nothing.
+Set the `threading.Event` from another thread and the router sends nothing more for this call: no retry, no resend of a malformed answer, and a wait between two attempts ends at once. The request under way is not called off. Its answer is returned, or its error raised, as without the event. The router reads the event right before each request goes out. When it is set before the first one, the call raises `CANCELLED` and sends nothing.
 
 It works on the direct Gemini path. On every other route it raises `INVALID_PARAM` before anything is sent, because the retries there sit inside the providers' SDKs. Use `max_attempts=1` there and retry in your own code.
 
