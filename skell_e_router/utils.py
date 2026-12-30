@@ -28,6 +28,7 @@ from .gemini_direct import (
     _build_generate_config,
     _call_gemini_direct,
     _call_gemini_direct_stream,
+    _discarded_attempts_details,
     _build_response as _build_gemini_response,
     _print_response as _print_gemini_response,
     _sanitize_openai_tools_for_gemini,
@@ -1706,7 +1707,8 @@ def _build_ai_response(
 
 def _ask_ai_direct_gemini(ai_model: AIModel, messages: list[dict], api_key: str | None,
                           verbosity: str, rich_response: bool, config: dict | None,
-                          kwargs: dict, max_attempts: int | None = None) -> str | AIResponse:
+                          kwargs: dict, max_attempts: int | None = None,
+                          cancel_event=None) -> str | AIResponse:
     """Call Gemini via google-genai SDK directly, bypassing LiteLLM for lower latency."""
     if not api_key:
         api_key = resolve_secret("GEMINI_API_KEY", config)
@@ -1729,6 +1731,7 @@ def _ask_ai_direct_gemini(ai_model: AIModel, messages: list[dict], api_key: str 
 
     _print_request_details(messages, kwargs, ai_model.name + " (direct)", verbosity)
 
+    discarded: list = []
     try:
         if stream:
             stream_result = _call_gemini_direct_stream(
@@ -1740,12 +1743,12 @@ def _ask_ai_direct_gemini(ai_model: AIModel, messages: list[dict], api_key: str 
                 api_key=api_key,
                 timeout=kwargs.get("timeout"),
                 max_attempts=max_attempts,
+                cancel_event=cancel_event,
             )
             return safe_iterator(stream_result, RouterError, details={
                 "provider": ai_model.provider, "model": ai_model.name, "direct_sdk": True})
 
         start_time = time.perf_counter()
-        discarded: list = []
         response, request_duration_s = _call_gemini_direct(
             model_name=ai_model.name,
             contents=contents,
@@ -1755,6 +1758,7 @@ def _ask_ai_direct_gemini(ai_model: AIModel, messages: list[dict], api_key: str 
             api_key=api_key,
             discarded=discarded,
             max_attempts=max_attempts,
+            cancel_event=cancel_event,
         )
         total_duration_s = time.perf_counter() - start_time
 
@@ -1767,7 +1771,11 @@ def _ask_ai_direct_gemini(ai_model: AIModel, messages: list[dict], api_key: str 
         return ai_response.content
 
     except Exception as e:
-        error = provider_error(e, RouterError, details={"provider": ai_model.provider, "model": ai_model.name, "direct_sdk": True})
+        details = {"provider": ai_model.provider, "model": ai_model.name, "direct_sdk": True}
+        if discarded:
+            # Google bills the answers it called malformed, whatever ended the call.
+            details.update(_discarded_attempts_details(discarded, ai_model.name))
+        error = provider_error(e, RouterError, details=details)
     if verbosity != "none":
         print(f"ERROR calling {ai_model.name} (direct): {error.message}")
     raise error from None
@@ -1905,6 +1913,7 @@ def ask_ai(
     video: list[str | GeminiFileRef] | None = None,
     *,
     max_attempts: int | None = None,
+    cancel_event: threading.Event | None = None,
     **kwargs
 ) -> str: ...
 
@@ -1924,10 +1933,11 @@ def ask_ai(
     video: list[str | GeminiFileRef] | None = None,
     *,
     max_attempts: int | None = None,
+    cancel_event: threading.Event | None = None,
     **kwargs
 ) -> AIResponse: ...
 
-def ask_ai(model_alias: str, user_input: str | list[dict], system_message: str = None, verbosity: str = 'none', rich_response: bool = False, config: dict | None = None, images: list[str] | None = None, audio: list[str] | None = None, files: list[GeminiFileRef] | None = None, direct_sdk: bool | None = None, enable_caching: bool = False, video: list[str | GeminiFileRef] | None = None, *, max_attempts: int | None = None, **kwargs) -> str | AIResponse:
+def ask_ai(model_alias: str, user_input: str | list[dict], system_message: str = None, verbosity: str = 'none', rich_response: bool = False, config: dict | None = None, images: list[str] | None = None, audio: list[str] | None = None, files: list[GeminiFileRef] | None = None, direct_sdk: bool | None = None, enable_caching: bool = False, video: list[str | GeminiFileRef] | None = None, *, max_attempts: int | None = None, cancel_event: threading.Event | None = None, **kwargs) -> str | AIResponse:
 
     verbosity = verbosity.lower()
     if verbosity not in ['none', 'response', 'info', 'debug']:
@@ -1966,9 +1976,17 @@ def ask_ai(model_alias: str, user_input: str | list[dict], system_message: str =
     use_direct = direct_sdk if direct_sdk is not None else ai_model.use_direct_sdk
     _check_tool_changes(ai_model, model_alias, messages, use_direct)
     _refuse_video_fps(model_alias, messages, kwargs.get("extra_body"), use_direct and ai_model.is_gemini)
+    if cancel_event is not None:
+        if not (use_direct and ai_model.is_gemini):
+            # The retries of the other routes sit inside their SDKs, out of its reach.
+            raise RouterError(code="INVALID_PARAM", message=(
+                f"cancel_event works on the direct Gemini path only, not for {model_alias}. "
+                "Elsewhere set max_attempts=1 and retry in your own code."))
+        if cancel_event.is_set():
+            raise RouterError(code="CANCELLED", message="Cancelled before a request was sent.")
     if use_direct and ai_model.is_gemini:
         return _ask_ai_direct_gemini(ai_model, messages, api_key, verbosity, rich_response, config, kwargs,
-                                     max_attempts=max_attempts)
+                                     max_attempts=max_attempts, cancel_event=cancel_event)
 
     if use_direct and ai_model.is_anthropic:
         return _ask_ai_direct_anthropic(ai_model, messages, api_key, verbosity, rich_response, config, kwargs,

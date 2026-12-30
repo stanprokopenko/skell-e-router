@@ -1,5 +1,7 @@
 """Gemini finish reason MALFORMED_RESPONSE: retry when safe, otherwise a clear error."""
 
+import threading
+import time
 import warnings
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
@@ -216,6 +218,136 @@ class TestDiscardedAttemptCost:
         assert result.content == "fine"
         assert result.cost == pytest.approx((2000 * 1.50 + 300 * 7.50) / 1e6)
         assert len(result.provider_specific_fields["discarded_attempts"]) == 1
+
+
+class _Overloaded(Exception):
+    code = 503
+
+
+class TestAFailedCallSaysWhatItCost:
+    """What Google billed for malformed answers reaches the caller with the error."""
+
+    MODEL = "gemini-4-hydrogen"
+    BAD_COST = (1000 * 1.50 + 100 * 7.50) / 1e6
+
+    def _bad(self, **more):
+        return make_gemini_response(**{"text": "", "prompt_tokens": 1000, "completion_tokens": 100,
+                                       "finish_reason": "MALFORMED_RESPONSE", **more})
+
+    def _ask(self, answers, **kwargs):
+        from skell_e_router.utils import RouterError, ask_ai
+        mock_genai = MagicMock()
+        generate = mock_genai.Client.return_value.models.generate_content
+        generate.side_effect = answers
+        with patch("skell_e_router.gemini_direct.genai", mock_genai), \
+             patch("skell_e_router.gemini_direct.time.sleep"), \
+             patch.dict("os.environ", {"GEMINI_API_KEY": FAKE_GEMINI_KEY}):
+            with pytest.raises(RouterError) as caught:
+                ask_ai(self.MODEL, "hi", rich_response=True, **kwargs)
+        return caught.value, generate
+
+    def test_three_malformed_answers_keep_all_three_charges(self):
+        error, generate = self._ask([self._bad(), self._bad(), self._bad()])
+        assert generate.call_count == 3 and error.details["category"] == "malformed_response"
+        assert error.details["cost"] == pytest.approx(3 * self.BAD_COST)
+        assert [(r["prompt_tokens"], r["completion_tokens"]) for r in error.details["discarded_attempts"]] == [(1000, 100)] * 3
+
+    def test_one_attempt_keeps_its_charge(self):
+        error, _ = self._ask([self._bad()], max_attempts=1)
+        assert error.details["cost"] == pytest.approx(self.BAD_COST) and error.details["attempts"] == 1
+
+    def test_the_charge_survives_when_another_error_ends_the_call(self):
+        error, _ = self._ask([self._bad(), _Overloaded(), _Overloaded()])
+        assert error.details["category"] == "unavailable"
+        assert error.details["cost"] == pytest.approx(self.BAD_COST)
+
+    def test_an_answer_without_an_output_count_costs_its_input(self):
+        error, _ = self._ask([self._bad(completion_tokens=None)], max_attempts=1)
+        assert error.details["cost"] == pytest.approx(1000 * 1.50 / 1e6)
+
+    def test_no_usage_is_an_unknown_cost_and_not_zero(self):
+        bad = SimpleNamespace(candidates=[SimpleNamespace(finish_reason="MALFORMED_RESPONSE", content=None)],
+                              usage_metadata=None)
+        error, _ = self._ask([bad], max_attempts=1)
+        assert error.details["cost"] is None and len(error.details["discarded_attempts"]) == 1
+
+    def test_a_call_that_got_no_answer_names_no_cost(self):
+        error, _ = self._ask([_Overloaded()] * 3)
+        assert "cost" not in error.details and "discarded_attempts" not in error.details
+
+
+class TestCancelEvent:
+    """After it is set nothing more is sent. The answer under way still counts."""
+
+    _bad = TestAFailedCallSaysWhatItCost._bad
+    _ask = TestAFailedCallSaysWhatItCost._ask
+    MODEL = TestAFailedCallSaysWhatItCost.MODEL
+
+    def _sets(self, event, result):
+        def answer(**_kwargs):
+            event.set()
+            if isinstance(result, Exception):
+                raise result
+            return result
+        return answer
+
+    @pytest.mark.parametrize("ends", ["overloaded", "malformed"])
+    def test_no_retry_after_it_is_set(self, ends):
+        event = threading.Event()
+        error, generate = self._ask(self._sets(event, _Overloaded() if ends == "overloaded" else self._bad()),
+                                    cancel_event=event)
+        assert generate.call_count == 1
+        if ends == "malformed":
+            assert error.details["attempts"] == 1 and error.details["cost"] > 0
+
+    def test_it_ends_the_wait_between_two_attempts(self):
+        event = threading.Event()
+        timer = threading.Timer(0.05, event.set)
+
+        def answer(**_kwargs):
+            timer.start()
+            raise _Overloaded()
+
+        started = time.monotonic()
+        _error, generate = self._ask(answer, cancel_event=event)
+        assert generate.call_count == 1 and time.monotonic() - started < 1.5
+
+    def test_set_before_the_call_sends_nothing(self):
+        event = threading.Event()
+        event.set()
+        error, generate = self._ask([], cancel_event=event)
+        assert error.code == "CANCELLED" and generate.call_count == 0
+
+    def test_an_answer_that_arrives_is_returned(self):
+        from skell_e_router.utils import ask_ai
+        event = threading.Event()
+        mock_genai = MagicMock()
+        mock_genai.Client.return_value.models.generate_content.side_effect = self._sets(
+            event, make_gemini_response(text="fine"))
+        with patch("skell_e_router.gemini_direct.genai", mock_genai), \
+             patch.dict("os.environ", {"GEMINI_API_KEY": FAKE_GEMINI_KEY}):
+            assert ask_ai(self.MODEL, "hi", cancel_event=event) == "fine"
+
+    def test_a_malformed_stream_is_not_opened_again(self):
+        event = threading.Event()
+        event.set()
+        opened = []
+        with pytest.raises(MalformedProviderResponse):
+            list(_retry_malformed_stream(iter([_malformed_chunk()]), lambda: opened.append(1), 3, event))
+        assert opened == []
+
+    @pytest.mark.parametrize(("model", "more"), [
+        ("claude-haiku-4-5", {}), ("gpt-6.1-sol", {}), ("gemini-4-hydrogen", {"direct_sdk": False})])
+    def test_other_routes_refuse_it_before_anything_is_sent(self, model, more):
+        from skell_e_router.utils import RouterError, ask_ai
+        keys = {f"{name}_API_KEY": "k" for name in ("GEMINI", "ANTHROPIC", "OPENAI")}
+        with patch("skell_e_router.utils._perform_completion") as completion, \
+             patch("skell_e_router.utils._ask_ai_direct_anthropic") as anthropic, patch.dict("os.environ", keys):
+            with pytest.raises(RouterError) as caught:
+                ask_ai(model, "hi", cancel_event=threading.Event(), **more)
+        assert caught.value.code == "INVALID_PARAM" and "cancel_event" in caught.value.message
+        completion.assert_not_called()
+        anthropic.assert_not_called()
 
 
 class TestXhighNeedsDirectSdk:

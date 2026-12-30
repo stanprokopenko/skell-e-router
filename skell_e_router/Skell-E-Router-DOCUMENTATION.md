@@ -215,7 +215,7 @@ All errors are `RouterError` with one of these codes:
 
 Version 3.26.3 replaces provider error text with controlled messages across embeddings, chat, file uploads and deep research. Existing `RouterError` and `DeepResearchError` codes remain. Local validation still reports errors such as `MISSING_ENV` and `INVALID_PARAM` before a provider request.
 
-For caught SDK failures, `error.details["category"]` is one of `authentication`, `permission`, `rate_limit`, `timeout`, `connection`, `invalid_request`, `unavailable`, `dependency`, `malformed_response`, `tls` (only from `classify()`), or `provider_error`. `malformed_response` means Gemini ended an answer with finish reason `MALFORMED_RESPONSE` or `MALFORMED_FUNCTION_CALL` and the router's resends did not fix it: non-streaming calls try 3 times, and a stream restarts only while no text or tool call has reached the caller. Its details add `finish_reason`, `attempts` and `partial_output` (`True` when a stream had already delivered output, so the text received is incomplete). When available, `error.details["status_code"]` contains an integer HTTP status. `error.details["context_overflow"]` is `True` when the provider refused the request because the input is longer than the model takes (a 400, or a 413 for the size of the whole request). Sending it again fails the same way, so shorten the conversation first. Existing provider, model and operation details remain. Terminal research failures retain their research-specific codes; retries still examine the original failure internally.
+For caught SDK failures, `error.details["category"]` is one of `authentication`, `permission`, `rate_limit`, `timeout`, `connection`, `invalid_request`, `unavailable`, `dependency`, `malformed_response`, `tls` (only from `classify()`), or `provider_error`. `malformed_response` means Gemini ended an answer with finish reason `MALFORMED_RESPONSE` or `MALFORMED_FUNCTION_CALL` and the router's resends did not fix it: non-streaming calls try 3 times, and a stream restarts only while no text or tool call has reached the caller. Its details add `finish_reason`, `attempts` and `partial_output` (`True` when a stream had already delivered output, so the text received is incomplete). When a direct Gemini call that does not stream fails, whatever the category, after one or more malformed answers, `error.details["discarded_attempts"]` lists them and `error.details["cost"]` is what they cost in USD (`None` when none could be priced). Google bills them, so add that to your ledger. A stream reports no such cost. When available, `error.details["status_code"]` contains an integer HTTP status. `error.details["context_overflow"]` is `True` when the provider refused the request because the input is longer than the model takes (a 400, or a 413 for the size of the whole request). Sending it again fails the same way, so shorten the conversation first. Existing provider, model and operation details remain. Terminal research failures retain their research-specific codes; retries still examine the original failure internally.
 
 Public provider errors omit original messages, bodies, headers, exception notes, cause and context. Standard Python traceback formatting and `logging.exception` therefore use the controlled error. Router failure logs use the same safe descriptions. Direct Gemini stream iteration and Anthropic stream entry, iteration, methods and exit also use this boundary. Returned stream objects are wrappers, so callers should use their documented iterator or context-manager behavior rather than depend on SDK object identity.
 
@@ -1480,6 +1480,17 @@ The waits between attempts stay the same, so `max_attempts=2` with `timeout=1` c
 A Gemini stream sends one request whatever the limit. The router does not retry a failed Gemini stream request, with or without `max_attempts`.
 
 `max_attempts` does not shorten a stream that has started. Pair it with `timeout` and read the stream note under Request timeout.
+
+### `cancel_event`
+
+```python
+stop = threading.Event()
+response = ask_ai("gemini-3.5-flash-lite", "Classify this message.", cancel_event=stop)
+```
+
+Set the `threading.Event` from another thread and the router sends nothing more for this call: no retry, no resend of a malformed answer, and a wait between two attempts ends at once. The request under way is not called off. Its answer is returned, or its error raised, as without the event. An event that is already set raises `CANCELLED` and sends nothing.
+
+It works on the direct Gemini path. On every other route it raises `INVALID_PARAM` before anything is sent, because the retries there sit inside the providers' SDKs. Use `max_attempts=1` there and retry in your own code.
 
 ---
 

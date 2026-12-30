@@ -740,6 +740,18 @@ def _is_transient_error(exc: Exception) -> bool:
             status in (429, 500, 502, 503, 504))
 
 
+def _is_cancelled(cancel_event) -> bool:
+    return cancel_event is not None and cancel_event.is_set()
+
+
+def _wait_to_retry(seconds: float, cancel_event) -> bool:
+    """Wait ``seconds``. False as soon as ``cancel_event`` is set: send nothing more."""
+    if cancel_event is None:
+        time.sleep(seconds)
+        return True
+    return not cancel_event.wait(seconds)
+
+
 def _malformed_finish_reason(response) -> str | None:
     """Return the first candidate's finish reason if it marks the output malformed.
 
@@ -770,7 +782,7 @@ def _chunk_has_output(chunk) -> bool:
 
 def _call_gemini_direct(model_name: str, contents: list, system_instruction: str | None,
                         config, tools, api_key: str, discarded: list | None = None,
-                        max_attempts: int | None = None) -> object:
+                        max_attempts: int | None = None, cancel_event=None) -> object:
     """Call the Google genai SDK with retry on transient errors.
 
     Retries up to 3 attempts on timeout, 429, and 5xx errors, and when Gemini
@@ -779,8 +791,9 @@ def _call_gemini_direct(model_name: str, contents: list, system_instruction: str
     ``max_attempts`` replaces the 3; it counts every request, resends of a
     malformed answer included.
 
-    Pass a list as ``discarded`` to receive the malformed responses that were
-    thrown away before the returned one; Gemini reports usage for them.
+    Pass a list as ``discarded`` to receive every malformed response that was
+    thrown away, also when the call then fails; Gemini reports usage for them.
+    Once ``cancel_event`` is set, the attempt under way is the last one.
     """
     if not GENAI_AVAILABLE:
         raise ImportError(
@@ -820,9 +833,8 @@ def _call_gemini_direct(model_name: str, contents: list, system_instruction: str
             response = client.models.generate_content(**call_kwargs)
             request_duration = time.perf_counter() - request_start
         except Exception as e:
-            if _is_transient_error(e) and attempt < attempts:
-                wait_time = 2 ** attempt  # 2s, 4s
-                time.sleep(wait_time)
+            if (_is_transient_error(e) and attempt < attempts
+                    and _wait_to_retry(2 ** attempt, cancel_event)):  # 2s, 4s
                 continue
             raise
         malformed = _malformed_finish_reason(response)
@@ -830,10 +842,10 @@ def _call_gemini_direct(model_name: str, contents: list, system_instruction: str
             return response, request_duration
         # Gemini discarded its own output. The same request usually succeeds
         # when sent again, so resend it instead of returning a broken answer.
-        if attempt == attempts:
-            raise MalformedProviderResponse(malformed, attempts=attempt)
         if discarded is not None:
             discarded.append(response)
+        if attempt == attempts or _is_cancelled(cancel_event):
+            raise MalformedProviderResponse(malformed, attempts=attempt)
 
 
 def _limit_stream_wait(stream, seconds: float, clock=None):
@@ -868,14 +880,15 @@ def _limit_stream_wait(stream, seconds: float, clock=None):
 
 def _call_gemini_direct_stream(model_name: str, contents: list, system_instruction: str | None,
                                config, tools, api_key: str, timeout: float | None = None,
-                               max_attempts: int | None = None):
+                               max_attempts: int | None = None, cancel_event=None):
     """Call the Google genai SDK with streaming. Returns an iterator of chunks.
 
     Same retry logic as _call_gemini_direct (retry before first chunk), plus
     _retry_malformed_stream for a malformed finish reason. ``timeout`` (seconds)
     limits how long each stream may keep the caller waiting in total; see
     _limit_stream_wait. ``max_attempts`` replaces the 3 tries for opening a
-    stream and the 3 streams _retry_malformed_stream may open.
+    stream and the 3 streams _retry_malformed_stream may open. Once
+    ``cancel_event`` is set no other stream is opened; one that is open goes on.
     """
     if not GENAI_AVAILABLE:
         raise ImportError(
@@ -916,17 +929,16 @@ def _call_gemini_direct_stream(model_name: str, contents: list, system_instructi
                 stream = client.models.generate_content_stream(**call_kwargs)
                 return stream if timeout is None else _limit_stream_wait(stream, timeout)
             except Exception as e:
-                if _is_transient_error(e) and attempt < attempts:
-                    wait_time = 2 ** attempt
-                    time.sleep(wait_time)
+                if (_is_transient_error(e) and attempt < attempts
+                        and _wait_to_retry(2 ** attempt, cancel_event)):
                     continue
                 raise
 
     # Open the first stream now so request errors surface at call time.
-    return _retry_malformed_stream(open_stream(), open_stream, attempts)
+    return _retry_malformed_stream(open_stream(), open_stream, attempts, cancel_event)
 
 
-def _retry_malformed_stream(stream, open_stream, max_attempts: int = _MAX_ATTEMPTS):
+def _retry_malformed_stream(stream, open_stream, max_attempts: int = _MAX_ATTEMPTS, cancel_event=None):
     """Yield stream chunks, handling the finish reasons in _MALFORMED_FINISH_REASONS.
 
     If Gemini reports its output as malformed before the caller has received any
@@ -958,7 +970,7 @@ def _retry_malformed_stream(stream, open_stream, max_attempts: int = _MAX_ATTEMP
         close = getattr(stream, "close", None)
         if callable(close):
             close()
-        if delivered or attempt == max_attempts:
+        if delivered or attempt == max_attempts or _is_cancelled(cancel_event):
             raise MalformedProviderResponse(malformed, attempts=attempt, partial_output=delivered)
         attempt += 1
         stream = open_stream()
@@ -975,8 +987,9 @@ def _prompt_block_finish_reason(response) -> str | None:
     return None
 
 
-def _usage_cost(usage, display_model: str) -> float | None:
+def _usage_cost(usage, display_model: str, no_output_count: int | None = None) -> float | None:
     """Price one response's usage_metadata, or None without pricing or token counts.
+    ``no_output_count`` stands in for an output count that Gemini left out.
 
     Gemini 2.5+ caches implicitly and bills cache hits at the discounted
     cached-input rate; cached tokens are reported in
@@ -988,6 +1001,8 @@ def _usage_cost(usage, display_model: str) -> float | None:
     pricing = _PRICING.get(display_model)
     prompt_tokens = getattr(usage, 'prompt_token_count', None)
     completion_tokens = getattr(usage, 'candidates_token_count', None)
+    if completion_tokens is None:
+        completion_tokens = no_output_count
     if not pricing or prompt_tokens is None or completion_tokens is None:
         return None
     cached_tokens = getattr(usage, 'cached_content_token_count', None)
@@ -1005,15 +1020,24 @@ def _usage_cost(usage, display_model: str) -> float | None:
 
 
 def _discarded_attempt_record(response, display_model: str) -> dict:
-    """Describe a malformed response the router threw away before resending."""
+    """Describe a malformed response the router threw away. One that broke off
+    before any output can come without an output count; its input is priced."""
     usage = getattr(response, 'usage_metadata', None)
     return {
         "finish_reason": _malformed_finish_reason(response),
         "prompt_tokens": getattr(usage, 'prompt_token_count', None),
         "completion_tokens": getattr(usage, 'candidates_token_count', None),
         "reasoning_tokens": getattr(usage, 'thoughts_token_count', None),
-        "cost": _usage_cost(usage, display_model),
+        "cost": _usage_cost(usage, display_model, no_output_count=0),
     }
+
+
+def _discarded_attempts_details(discarded: list, model_name: str) -> dict:
+    """What a call that failed cost all the same, for ``RouterError.details``.
+    ``cost`` is None when no attempt could be priced."""
+    records = [_discarded_attempt_record(r, model_name.replace("gemini/", "")) for r in discarded]
+    costs = [r["cost"] for r in records if r["cost"] is not None]
+    return {"discarded_attempts": records, "cost": sum(costs) if costs else None}
 
 
 def _build_response(response, model_name: str, duration_s: float, total_duration_s: float | None = None,
